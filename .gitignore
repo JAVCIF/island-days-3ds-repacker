@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+build/
+dist/
+.pytest_cache/
+*.tmp
+3DS_WORK/
+
+# Game data and third-party binaries are never committed
+resources/common_patched.arc
+resources/ctrtool.exe
+*.3ds
+*.cia
+*.cci
+code.bin
+exheader.bin
+*.usm
