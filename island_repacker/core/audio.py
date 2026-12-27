@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..i18n import t
+
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -89,13 +91,13 @@ class BcwavInfo:
 def _bcwav_unpack(data: bytes, endian: str, fmt: str, offset: int):
     size = struct.calcsize(endian + fmt)
     if offset < 0 or offset + size > len(data):
-        raise AudioError("Truncated BCWAV structure.")
+        raise AudioError(t("Truncated BCWAV structure."))
     return struct.unpack_from(endian + fmt, data, offset)
 
 
 def parse_bcwav(data: bytes) -> BcwavInfo:
     if len(data) < 0x40 or data[:4] != b"CWAV":
-        raise AudioError("Not a Nintendo CWAV/BCWAV file.")
+        raise AudioError(t("Not a Nintendo CWAV/BCWAV file."))
 
     bom = data[4:6]
     if bom == b"\xff\xfe":
@@ -103,17 +105,17 @@ def parse_bcwav(data: bytes) -> BcwavInfo:
     elif bom == b"\xfe\xff":
         endian = ">"
     else:
-        raise AudioError("BCWAV has an unsupported byte-order marker.")
+        raise AudioError(t("BCWAV has an unsupported byte-order marker."))
 
     file_size = _bcwav_unpack(data, endian, "I", 0x0C)[0]
     if file_size > len(data) or file_size < 0x40:
-        raise AudioError("BCWAV file size is invalid.")
+        raise AudioError(t("BCWAV file size is invalid."))
     info_offset = _bcwav_unpack(data, endian, "I", 0x18)[0]
     data_offset = _bcwav_unpack(data, endian, "I", 0x24)[0]
     if info_offset + 0x20 > len(data) or data[info_offset:info_offset + 4] != b"INFO":
-        raise AudioError("BCWAV INFO block is missing or malformed.")
+        raise AudioError(t("BCWAV INFO block is missing or malformed."))
     if data_offset + 0x08 > len(data) or data[data_offset:data_offset + 4] != b"DATA":
-        raise AudioError("BCWAV DATA block is missing or malformed.")
+        raise AudioError(t("BCWAV DATA block is missing or malformed."))
 
     codec_id = data[info_offset + 0x08]
     codec_names = {0: "PCM8", 1: "PCM16", 2: "DSP ADPCM", 3: "IMA ADPCM"}
@@ -125,11 +127,11 @@ def parse_bcwav(data: bytes) -> BcwavInfo:
     channel_table = info_offset + 0x1C
     channels = _bcwav_unpack(data, endian, "I", channel_table)[0]
     if channels <= 0 or channels > 32:
-        raise AudioError(f"BCWAV channel count is invalid: {channels}.")
+        raise AudioError(t("BCWAV channel count is invalid: {0}.", channels))
     if sample_rate <= 0 or sample_rate > 768000:
-        raise AudioError(f"BCWAV sample rate is invalid: {sample_rate}.")
+        raise AudioError(t("BCWAV sample rate is invalid: {0}.", sample_rate))
     if total_samples < 0:
-        raise AudioError("BCWAV sample count is invalid.")
+        raise AudioError(t("BCWAV sample count is invalid."))
 
     channel_data_offsets: list[int] = []
     coefficient_offsets: list[int | None] = []
@@ -138,11 +140,11 @@ def parse_bcwav(data: bytes) -> BcwavInfo:
         channel_info_relative = _bcwav_unpack(data, endian, "I", entry + 0x04)[0]
         channel_info = channel_table + channel_info_relative
         if channel_info + 0x10 > len(data):
-            raise AudioError(f"BCWAV channel {channel} info is truncated.")
+            raise AudioError(t("BCWAV channel {0} info is truncated.", channel))
         data_relative = _bcwav_unpack(data, endian, "I", channel_info + 0x04)[0]
         channel_data = data_offset + 0x08 + data_relative
         if channel_data < 0 or channel_data > file_size:
-            raise AudioError(f"BCWAV channel {channel} data offset is invalid.")
+            raise AudioError(t("BCWAV channel {0} data offset is invalid.", channel))
         channel_data_offsets.append(channel_data)
 
         adpcm_relative = _bcwav_unpack(data, endian, "I", channel_info + 0x0C)[0]
@@ -151,7 +153,7 @@ def parse_bcwav(data: bytes) -> BcwavInfo:
         else:
             adpcm_info = channel_info + adpcm_relative
             if adpcm_info < 0 or adpcm_info > file_size:
-                raise AudioError(f"BCWAV channel {channel} ADPCM info offset is invalid.")
+                raise AudioError(t("BCWAV channel {0} ADPCM info offset is invalid.", channel))
             coefficient_offsets.append(adpcm_info)
 
     return BcwavInfo(
@@ -177,7 +179,7 @@ def _clamp16(value: int) -> int:
 def _decode_bcwav_dsp_channel(data: bytes, info: BcwavInfo, channel: int) -> list[int]:
     coefficient_offset = info.coefficient_offsets[channel]
     if coefficient_offset is None or coefficient_offset + 0x26 > len(data):
-        raise AudioError(f"BCWAV channel {channel} DSP coefficients are missing.")
+        raise AudioError(t("BCWAV channel {0} DSP coefficients are missing.", channel))
     coefficients = list(_bcwav_unpack(data, info.endian, "16h", coefficient_offset))
     history1, history2 = _bcwav_unpack(data, info.endian, "hh", coefficient_offset + 0x22)
 
@@ -188,13 +190,12 @@ def _decode_bcwav_dsp_channel(data: bytes, info: BcwavInfo, channel: int) -> lis
         frame_offset = start + frame_index * 8
         frame = data[frame_offset:frame_offset + 8]
         if len(frame) < 8:
-            raise AudioError(f"BCWAV channel {channel} DSP stream ended early.")
+            raise AudioError(t("BCWAV channel {0} DSP stream ended early.", channel))
         scale = 1 << (frame[0] & 0x0F)
         predictor = (frame[0] >> 4) & 0x0F
         if predictor >= 8:
             raise AudioError(
-                f"BCWAV channel {channel} uses invalid DSP predictor {predictor} "
-                f"at frame {frame_index}."
+                t("BCWAV channel {0} uses invalid DSP predictor {1} at frame {2}.", channel, predictor, frame_index)
             )
         coefficient1 = coefficients[predictor * 2]
         coefficient2 = coefficients[predictor * 2 + 1]
@@ -224,22 +225,22 @@ def decode_bcwav_pcm(data: bytes) -> tuple[bytes, BcwavInfo]:
             byte_count = info.total_samples * 2
             end = start + byte_count
             if end > len(data):
-                raise AudioError(f"BCWAV channel {channel} PCM16 stream ended early.")
+                raise AudioError(t("BCWAV channel {0} PCM16 stream ended early.", channel))
             channel_samples.append(list(_bcwav_unpack(data, info.endian, f"{info.total_samples}h", start)))
     elif info.codec_id == 0:
         for channel, start in enumerate(info.channel_data_offsets):
             end = start + info.total_samples
             if end > len(data):
-                raise AudioError(f"BCWAV channel {channel} PCM8 stream ended early.")
+                raise AudioError(t("BCWAV channel {0} PCM8 stream ended early.", channel))
             # NintendoWare PCM8 is signed; expand it to 16-bit PCM for WAV output.
             channel_samples.append([struct.unpack("b", bytes((value,)))[0] << 8 for value in data[start:end]])
     elif info.codec_id == 3:
         raise AudioError(
-            "This BCWAV uses IMA ADPCM. The built-in decoder currently supports "
-            "PCM8, PCM16 and DSP ADPCM; use vgmstream for this uncommon variant."
+            t("This BCWAV uses IMA ADPCM. The built-in decoder currently supports "
+            "PCM8, PCM16 and DSP ADPCM; use vgmstream for this uncommon variant.")
         )
     else:
-        raise AudioError(f"Unsupported BCWAV codec: {info.codec_name}.")
+        raise AudioError(t("Unsupported BCWAV codec: {0}.", info.codec_name))
 
     output = bytearray(info.total_samples * info.channels * 2)
     cursor = 0
@@ -316,14 +317,14 @@ def _read_utf_value(
         start = data_offset + blob_offset
         end = start + blob_size
         if start < 0 or end > len(data):
-            raise AudioError("Malformed @UTF data reference.")
+            raise AudioError(t("Malformed @UTF data reference."))
         return data[start:end], offset + 8
-    raise AudioError(f"Unsupported @UTF value type 0x{value_type:X}.")
+    raise AudioError(t("Unsupported @UTF value type 0x{0:X}.", value_type))
 
 
 def parse_utf_table(data: bytes) -> dict[str, Any]:
     if len(data) < 0x20 or data[:4] != b"@UTF":
-        raise AudioError("The ACB table does not start with @UTF.")
+        raise AudioError(t("The ACB table does not start with @UTF."))
 
     # CRI's table header stores the row offset as a 16-bit field at 0x0A.
     rows_offset = 8 + _u16be(data, 0x0A)
@@ -335,17 +336,17 @@ def parse_utf_table(data: bytes) -> dict[str, Any]:
     row_count = _u32be(data, 0x1C)
 
     if not (0x20 <= rows_offset <= len(data)):
-        raise AudioError("Malformed @UTF row offset.")
+        raise AudioError(t("Malformed @UTF row offset."))
     if not (0x20 <= strings_offset <= len(data)):
-        raise AudioError("Malformed @UTF string offset.")
+        raise AudioError(t("Malformed @UTF string offset."))
     if not (0x20 <= data_offset <= len(data)):
-        raise AudioError("Malformed @UTF data offset.")
+        raise AudioError(t("Malformed @UTF data offset."))
 
     columns: list[tuple[str, int, int, Any]] = []
     cursor = 0x20
     for _ in range(column_count):
         if cursor + 5 > len(data):
-            raise AudioError("Truncated @UTF column table.")
+            raise AudioError(t("Truncated @UTF column table."))
         flags = data[cursor]
         cursor += 1
         storage = flags & 0xF0
@@ -364,7 +365,7 @@ def parse_utf_table(data: bytes) -> dict[str, Any]:
     for row_index in range(row_count):
         row_cursor = rows_offset + row_index * row_width
         if row_cursor + row_width > len(data):
-            raise AudioError("Truncated @UTF row data.")
+            raise AudioError(t("Truncated @UTF row data."))
         row: dict[str, Any] = {}
         for name, storage, value_type, constant in columns:
             if storage == 0x10:
@@ -376,7 +377,7 @@ def parse_utf_table(data: bytes) -> dict[str, Any]:
                     data, row_cursor, value_type, strings_offset, data_offset
                 )
             else:
-                raise AudioError(f"Unsupported @UTF storage type 0x{storage:X}.")
+                raise AudioError(t("Unsupported @UTF storage type 0x{0:X}.", storage))
             row[name] = value
         rows.append(row)
 
@@ -492,7 +493,7 @@ def parse_acb_cue_map(acb_path: Path) -> tuple[dict[int, list[tuple[int, str]]],
 
     if not cue_map and cue_rows and len(cue_rows) == len(waveform_rows):
         warnings.append(
-            f"{acb_path.name}: used order-based cue mapping because the reference graph was unsupported."
+            t("{0}: used order-based cue mapping because the reference graph was unsupported.", acb_path.name)
         )
         for cue_index, cue_row in enumerate(cue_rows):
             awb_id = waveform_id(cue_index)
@@ -504,8 +505,7 @@ def parse_acb_cue_map(acb_path: Path) -> tuple[dict[int, list[tuple[int, str]]],
             )
     elif cue_rows and resolved_count < len(cue_rows):
         warnings.append(
-            f"{acb_path.name}: resolved {resolved_count:,} of {len(cue_rows):,} cue references; "
-            "unmatched AWB entries remain available by numeric ID."
+            t("{0}: resolved {1:,} of {2:,} cue references; unmatched AWB entries remain available by numeric ID.", acb_path.name, resolved_count, len(cue_rows))
         )
 
     return cue_map, warnings
@@ -517,7 +517,7 @@ def parse_acb_cue_map(acb_path: Path) -> tuple[dict[int, list[tuple[int, str]]],
 
 def _read_le_int(data: bytes, offset: int, width: int) -> int:
     if width not in (1, 2, 4, 8):
-        raise AudioError(f"Unsupported AFS2 integer width {width}.")
+        raise AudioError(t("Unsupported AFS2 integer width {0}.", width))
     return int.from_bytes(data[offset : offset + width], "little", signed=False)
 
 
@@ -531,18 +531,18 @@ def parse_awb_entries(path: Path) -> list[AwbEntry]:
     with path.open("rb") as stream:
         header = stream.read(0x20)
         if len(header) < 0x10 or header[:4] != b"AFS2":
-            raise AudioError("Not an AFS2/AWB archive.")
+            raise AudioError(t("Not an AFS2/AWB archive."))
         offset_size = header[5]
         id_size = header[6]
         count = int.from_bytes(header[8:12], "little")
         alignment = int.from_bytes(header[12:14], "little") or 1
         if count > 1_000_000:
-            raise AudioError("Unreasonable AFS2 entry count.")
+            raise AudioError(t("Unreasonable AFS2 entry count."))
         table_size = 0x10 + count * id_size + (count + 1) * offset_size
         stream.seek(0)
         table = stream.read(table_size)
         if len(table) < table_size:
-            raise AudioError("Truncated AFS2 table.")
+            raise AudioError(t("Truncated AFS2 table."))
 
     cursor = 0x10
     ids = [_read_le_int(table, cursor + index * id_size, id_size) for index in range(count)]
@@ -559,7 +559,7 @@ def parse_awb_entries(path: Path) -> list[AwbEntry]:
         if index == count - 1:
             end = min(end, file_size)
         if start < 0 or end < start or end > file_size:
-            raise AudioError(f"Invalid AFS2 offset for entry {index}.")
+            raise AudioError(t("Invalid AFS2 offset for entry {0}.", index))
         entries.append(AwbEntry(index, ids[index], start, end - start))
     return entries
 
@@ -608,7 +608,7 @@ def _scan_awb(
 ) -> tuple[list[AudioAsset], list[str]]:
     warnings: list[str] = []
     if callback:
-        callback(f"Scanning {awb_path.name}…")
+        callback(t("Scanning {0}…", awb_path.name))
     entries = parse_awb_entries(awb_path)
     acb_path = awb_path.with_suffix(".acb")
     cue_map: dict[int, list[tuple[int, str]]] = {}
@@ -616,7 +616,7 @@ def _scan_awb(
         cue_map, cue_warnings = parse_acb_cue_map(acb_path)
         warnings.extend(cue_warnings)
     else:
-        warnings.append(f"{awb_path.name}: matching ACB was not found; numeric IDs will be used.")
+        warnings.append(t("{0}: matching ACB was not found; numeric IDs will be used.", awb_path.name))
 
     relative = awb_path.relative_to(romfs_root).as_posix()
     sheet = awb_path.stem
@@ -708,7 +708,7 @@ def _scan_embedded_nintendo_audio(
                 duration = bcwav.duration_seconds
             except AudioError as exc:
                 warnings.append(
-                    f"{container_path.name} embedded CWAV {index}: metadata parse failed ({exc})"
+                    t("{0} embedded CWAV {1}: metadata parse failed ({2})", container_path.name, index, exc)
                 )
         assets.append(
             AudioAsset(
@@ -734,8 +734,7 @@ def _scan_embedded_nintendo_audio(
         )
     if not assets:
         warnings.append(
-            f"{container_path.name}: no directly embedded CWAV/CSTM streams were found; "
-            "the container remains listed only in the scan report."
+            t("{0}: no directly embedded CWAV/CSTM streams were found; the container remains listed only in the scan report.", container_path.name)
         )
     return assets, warnings
 
@@ -777,7 +776,7 @@ def scan_audio(
                 samples = bcwav.total_samples
                 duration = bcwav.duration_seconds
             except AudioError as exc:
-                warnings.append(f"{path.relative_to(romfs_root)}: BCWAV metadata parse failed ({exc})")
+                warnings.append(t("{0}: BCWAV metadata parse failed ({1})", path.relative_to(romfs_root), exc))
         assets.append(
             AudioAsset(
                 kind="file",
@@ -823,7 +822,7 @@ def scan_audio(
 
     for bcsar_path in sorted(sound_root.rglob("*.bcsar")):
         if callback:
-            callback(f"Inspecting {bcsar_path.name}…")
+            callback(t("Inspecting {0}…", bcsar_path.name))
         found, found_warnings = _scan_embedded_nintendo_audio(romfs_root, bcsar_path)
         assets.extend(found)
         warnings.extend(found_warnings)
@@ -842,11 +841,11 @@ def read_audio_bytes(asset: AudioAsset) -> bytes:
             stream.seek(asset.offset)
             data = stream.read(asset.size)
         if len(data) != asset.size:
-            raise AudioError("The source archive ended before the selected audio entry.")
+            raise AudioError(t("The source archive ended before the selected audio entry."))
         return data
     if asset.kind == "file":
         return asset.source_path.read_bytes()
-    raise AudioError("This audio track must be demultiplexed with FFmpeg.")
+    raise AudioError(t("This audio track must be demultiplexed with FFmpeg."))
 
 
 def _run_ffmpeg(command: list[str], description: str) -> None:
@@ -860,7 +859,7 @@ def _run_ffmpeg(command: list[str], description: str) -> None:
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     if completed.returncode != 0:
-        raise AudioError(f"FFmpeg could not {description}.\n{completed.stdout[-2500:]}")
+        raise AudioError(t("FFmpeg could not {0}.\n{1}", description, completed.stdout[-2500:]))
 
 
 def _temporary_original(asset: AudioAsset, cache_dir: Path) -> Path:
@@ -872,7 +871,7 @@ def _temporary_original(asset: AudioAsset, cache_dir: Path) -> Path:
     if asset.kind == "usm":
         ffmpeg = find_ffmpeg()
         if ffmpeg is None:
-            raise AudioError("FFmpeg was not found. Install imageio-ffmpeg or place ffmpeg.exe in PATH.")
+            raise AudioError(t("FFmpeg was not found. Install imageio-ffmpeg or place ffmpeg.exe in PATH."))
         _run_ffmpeg(
             [str(ffmpeg), "-y", "-i", str(asset.source_path), "-vn", "-c:a", "copy", str(destination)],
             "demultiplex the USM audio",
@@ -893,7 +892,7 @@ def create_audio_preview(asset: AudioAsset, destination: Path) -> Path:
 
     ffmpeg = find_ffmpeg()
     if ffmpeg is None:
-        raise AudioError("FFmpeg was not found. Install imageio-ffmpeg or place ffmpeg.exe in PATH.")
+        raise AudioError(t("FFmpeg was not found. Install imageio-ffmpeg or place ffmpeg.exe in PATH."))
     source = asset.source_path if asset.kind == "usm" else _temporary_original(
         asset, destination.parent / "original"
     )
@@ -911,7 +910,7 @@ def create_audio_preview(asset: AudioAsset, destination: Path) -> Path:
         "create the WAV preview",
     )
     if not destination.exists():
-        raise AudioError("FFmpeg did not create the WAV preview.")
+        raise AudioError(t("FFmpeg did not create the WAV preview."))
     return destination
 
 
@@ -943,7 +942,7 @@ def export_audio_wav(asset: AudioAsset, destination: Path, cache_dir: Path | Non
 
     ffmpeg = find_ffmpeg()
     if ffmpeg is None:
-        raise AudioError("FFmpeg was not found. Install imageio-ffmpeg or place ffmpeg.exe in PATH.")
+        raise AudioError(t("FFmpeg was not found. Install imageio-ffmpeg or place ffmpeg.exe in PATH."))
     if asset.kind == "usm":
         _convert_to_wav(ffmpeg, asset.source_path, destination)
         return destination

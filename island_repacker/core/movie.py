@@ -13,6 +13,8 @@
 
 from __future__ import annotations
 
+from ..i18n import t
+
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
@@ -37,7 +39,7 @@ def _ffmpeg_path() -> Path:
 
     ffmpeg = find_ffmpeg()
     if ffmpeg is None:
-        raise MovieError("FFmpeg was not found. Install imageio-ffmpeg or place ffmpeg.exe in PATH.")
+        raise MovieError(t("FFmpeg was not found. Install imageio-ffmpeg or place ffmpeg.exe in PATH."))
     return ffmpeg
 
 
@@ -52,7 +54,7 @@ def _run(command: list[str], what: str) -> str:
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     if completed.returncode != 0:
-        raise MovieError(f"FFmpeg could not {what}.\n{completed.stdout[-2500:]}")
+        raise MovieError(t("FFmpeg could not {0}.\n{1}", what, completed.stdout[-2500:]))
     return completed.stdout
 
 
@@ -94,8 +96,7 @@ def export_usm_for_editing(
         info = usm.describe(template)
         if callback:
             callback(
-                f"{Path(source).name}: {info['width']}x{info['height']}, {info['frames']} frames at "
-                f"{info['fps']:g} fps, {info['video_codec']} + {info.get('audio_codec', 'no audio')}"
+                t("{0}: {1}x{2}, {3} frames at {4:g} fps, {5} + {6}", Path(source).name, info['width'], info['height'], info['frames'], info['fps'], info['video_codec'], info.get('audio_codec', 'no audio'))
             )
         command = [str(ffmpeg), "-y", "-r", f"{info['fps']:g}", "-i", str(video)]
         if audio is not None:
@@ -109,7 +110,7 @@ def export_usm_for_editing(
         partial = destination.with_name(destination.stem + ".part" + destination.suffix)
         command += ["-r", f"{info['fps']:g}", "-movflags", "+faststart", str(partial)]
         if callback:
-            callback("Encoding the editing copy…")
+            callback(t("Encoding the editing copy…"))
         _run(command, "export the movie for editing")
         partial.replace(destination)
     return destination
@@ -193,7 +194,7 @@ def _encode_mpeg1(
 def _encode_adx(ffmpeg: Path, edited: Path, work_dir: Path, template: usm.UsmTemplate) -> list[bytes]:
     audio_row = template.audio_header.rows[0] if template.audio_header else None
     if audio_row is None or audio_row["audio_codec"] != 2:
-        raise MovieError("The original movie has no ADX audio to replace.")
+        raise MovieError(t("The original movie has no ADX audio to replace."))
     rate, channels = audio_row["sampling_rate"], audio_row["num_channels"]
     wav = work_dir / "audio.wav"
     _run(
@@ -257,7 +258,7 @@ def import_video_to_usm(
             )
 
         if callback:
-            callback(f"Encoding MPEG-1 video at ~{bitrate_kbps} kbps…")
+            callback(t("Encoding MPEG-1 video at ~{0} kbps…", bitrate_kbps))
         m1v = work / "video.m1v"
         _encode_mpeg1(
             ffmpeg,
@@ -273,25 +274,25 @@ def import_video_to_usm(
             # Sofdec codes intra DC with more than 8 bits; FFmpeg only writes 8.
             # Scale the DC differentials losslessly to the original precision.
             if callback:
-                callback(f"Converting intra DC precision to {dc_precision} bits (Sofdec)…")
+                callback(t("Converting intra DC precision to {0} bits (Sofdec)…", dc_precision))
             stream = mpeg1dc.convert_dc_precision(stream, dc_precision - 8, callback)
         stream = usm.adapt_mpeg1_stream(stream, usm.gop_user_data(template.video_stream))
         if template.video_stream.endswith(usm.SEQUENCE_END) and not stream.endswith(usm.SEQUENCE_END):
             stream += usm.SEQUENCE_END  # FFmpeg's raw encoder does not write it
         frames = usm.split_mpeg1_frames(stream)
         if not frames[0].startswith(usm.SEQUENCE_HEADER):
-            raise MovieError("The encoded video does not start with a sequence header.")
+            raise MovieError(t("The encoded video does not start with a sequence header."))
 
         audio_payloads = None
         audio_note = "original ADX kept"
         if not keep_original_audio:
             if callback:
-                callback("Encoding ADX audio from the edited video…")
+                callback(t("Encoding ADX audio from the edited video…"))
             audio_payloads = _encode_adx(ffmpeg, edited_video, work, template)
             audio_note = "re-encoded from the edited video"
 
         if callback:
-            callback("Building the USM…")
+            callback(t("Building the USM…"))
         data = usm.build_usm(template, frames, audio_payloads)
 
     destination.parent.mkdir(parents=True, exist_ok=True)

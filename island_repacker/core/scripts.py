@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..i18n import t
+
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
@@ -108,7 +110,7 @@ def _read_cp932_lines(path: Path) -> list[str]:
     try:
         return path.read_bytes().decode("cp932").splitlines()
     except UnicodeDecodeError as exc:
-        raise ScriptError(f"Could not decode CP932 text: {path}") from exc
+        raise ScriptError(t("Could not decode CP932 text: {0}", path)) from exc
 
 
 def _write_cp932_lines(path: Path, lines: list[str]) -> None:
@@ -116,7 +118,7 @@ def _write_cp932_lines(path: Path, lines: list[str]) -> None:
     try:
         encoded = text.encode("cp932")
     except UnicodeEncodeError as exc:
-        raise ScriptError(f"Generated text contains a character unavailable in CP932: {exc}") from exc
+        raise ScriptError(t("Generated text contains a character unavailable in CP932: {0}", exc)) from exc
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_bytes(encoded)
@@ -332,8 +334,7 @@ def to_game_text(text: str) -> str:
         converted.encode("cp932")
     except UnicodeEncodeError as exc:
         raise ScriptError(
-            f"Unsupported character {exc.object[exc.start:exc.end]!r}. "
-            "Replace it with a CP932-compatible symbol."
+            t("Unsupported character {0!r}. Replace it with a CP932-compatible symbol.", exc.object[exc.start:exc.end])
         ) from exc
     return converted
 
@@ -387,23 +388,20 @@ def prepare_pages(original: str, translation: str) -> list[str]:
     if has_forced_pages:
         if any(not page for page in explicit_pages):
             raise ScriptError(
-                "<np> cannot create an empty page. Remove leading, trailing or repeated <np> tags."
+                t("<np> cannot create an empty page. Remove leading, trailing or repeated <np> tags.")
             )
         pages = explicit_pages
         for page_number, page in enumerate(pages, 1):
             page_length = visible_length(page)
             if page_length > MAX_VISIBLE_PER_PAGE:
                 raise ScriptError(
-                    f"Page {page_number} contains {page_length} visible characters; "
-                    f"the maximum is {MAX_VISIBLE_PER_PAGE}. Move <np> earlier."
+                    t("Page {0} contains {1} visible characters; the maximum is {2}. Move <np> earlier.", page_number, page_length, MAX_VISIBLE_PER_PAGE)
                 )
     elif has_manual_break:
         block_length = visible_length(content)
         if block_length > MAX_VISIBLE_PER_PAGE:
             raise ScriptError(
-                f"This text uses manual line breaks and contains {block_length} visible characters. "
-                f"Add <np> at each page boundary so every page has at most "
-                f"{MAX_VISIBLE_PER_PAGE} visible characters."
+                t("This text uses manual line breaks and contains {0} visible characters. Add <np> at each page boundary so every page has at most {1} visible characters.", block_length, MAX_VISIBLE_PER_PAGE)
             )
         pages = [content]
     else:
@@ -498,7 +496,7 @@ def export_scripts_to_xlsx(romfs_root: Path, output_path: Path) -> tuple[int, in
     script_root = romfs_root / "Script" / "script"
     script_j_root = romfs_root / "Script" / "script_j"
     if not script_root.exists() or not script_j_root.exists():
-        raise ScriptError("The selected RomFS does not contain Script/script and Script/script_j.")
+        raise ScriptError(t("The selected RomFS does not contain Script/script and Script/script_j."))
 
     names = load_names(script_j_root)
     workbook = Workbook()
@@ -662,7 +660,7 @@ def patch_selection_animation_routes(
     for choice_id, label in _selection_targets(execution_lines):
         label_index = labels.get(label)
         if label_index is None:
-            warnings.append(f"Selection {choice_id}: target label {label!r} was not found.")
+            warnings.append(t("Selection {0}: target label {1!r} was not found.", choice_id, label))
             continue
 
         has_animation = False
@@ -789,11 +787,11 @@ def import_xlsx_to_mod(
     script_root = romfs_root / "Script" / "script"
     script_j_root = romfs_root / "Script" / "script_j"
     if not script_root.exists() or not script_j_root.exists():
-        raise ScriptError("The project RomFS is missing the script folders.")
+        raise ScriptError(t("The project RomFS is missing the script folders."))
 
     workbook = load_workbook(workbook_path, data_only=False)
     if "Text" not in workbook.sheetnames:
-        raise ScriptError("The workbook does not contain a Text sheet.")
+        raise ScriptError(t("The workbook does not contain a Text sheet."))
 
     report = ImportReport()
     worksheet = workbook["Text"]
@@ -801,7 +799,7 @@ def import_xlsx_to_mod(
     required = {"File", "Line ID", "Type", "Original", "Translation"}
     if not required.issubset(header_map):
         missing = ", ".join(sorted(required - set(header_map)))
-        raise ScriptError(f"The Text sheet is missing columns: {missing}")
+        raise ScriptError(t("The Text sheet is missing columns: {0}", missing))
 
     translations_by_file: dict[str, dict[int, tuple[str, str, str]]] = {}
     workbook_files: set[str] = set()
@@ -817,8 +815,7 @@ def import_xlsx_to_mod(
                         "Error",
                         raw_relative or "(empty)",
                         None,
-                        f"Excel row {row}: the File column must be a relative script path inside Script/ "
-                        "(empty, absolute and '..' paths are rejected).",
+                        t("Excel row {0}: the File column must be a relative script path inside Script/ (empty, absolute and '..' paths are rejected).", row),
                     )
                 )
             continue
@@ -828,7 +825,7 @@ def import_xlsx_to_mod(
         try:
             line_id = int(worksheet.cell(row, header_map["Line ID"]).value)
         except (TypeError, ValueError):
-            report.issues.append(ImportIssue("Error", relative, None, f"Invalid Line ID on Excel row {row}."))
+            report.issues.append(ImportIssue("Error", relative, None, t("Invalid Line ID on Excel row {0}.", row)))
             continue
         kind = str(worksheet.cell(row, header_map["Type"]).value or "Text")
         original = str(worksheet.cell(row, header_map["Original"]).value or "")
@@ -845,7 +842,7 @@ def import_xlsx_to_mod(
         bank_source = script_j_root / relative
         execution_source = script_root / relative
         if not bank_source.is_file() or not execution_source.is_file():
-            report.issues.append(ImportIssue("Error", relative, None, "Source script pair was not found."))
+            report.issues.append(ImportIssue("Error", relative, None, t("Source script pair was not found.")))
             continue
 
         bank_lines = _read_cp932_lines(bank_source)
@@ -856,7 +853,7 @@ def import_xlsx_to_mod(
         for line_id in sorted(translations):
             original_excel, translation, kind = translations[line_id]
             if line_id <= 0 or line_id > len(bank_lines):
-                report.issues.append(ImportIssue("Error", relative, line_id, "Line ID is outside the source bank."))
+                report.issues.append(ImportIssue("Error", relative, line_id, t("Line ID is outside the source bank.")))
                 continue
             source_original = from_game_text(bank_lines[line_id - 1])
             if source_original != original_excel:
@@ -865,7 +862,7 @@ def import_xlsx_to_mod(
                         "Warning",
                         relative,
                         line_id,
-                        "The workbook original differs from the current project source; the translation was still applied.",
+                        t("The workbook original differs from the current project source; the translation was still applied."),
                     )
                 )
             try:
@@ -880,7 +877,7 @@ def import_xlsx_to_mod(
                         "Error",
                         relative,
                         line_id,
-                        "Choices cannot be paginated. Reduce the text to 64 visible characters.",
+                        t("Choices cannot be paginated. Reduce the text to 64 visible characters."),
                     )
                 )
                 continue
@@ -903,7 +900,7 @@ def import_xlsx_to_mod(
                     "Error",
                     relative,
                     line_id,
-                    "Could not find the bwait associated with settext; continuation was not inserted.",
+                    t("Could not find the bwait associated with settext; continuation was not inserted."),
                 )
             )
 
@@ -960,10 +957,10 @@ def import_xlsx_to_mod(
             try:
                 name_id = int(names_sheet.cell(row, 1).value)
             except (TypeError, ValueError):
-                report.issues.append(ImportIssue("Error", "namelist.txt", None, f"Invalid name ID on row {row}."))
+                report.issues.append(ImportIssue("Error", "namelist.txt", None, t("Invalid name ID on row {0}.", row)))
                 continue
             if name_id <= 0 or name_id > len(names):
-                report.issues.append(ImportIssue("Error", "namelist.txt", name_id, "Name ID is outside the source list."))
+                report.issues.append(ImportIssue("Error", "namelist.txt", name_id, t("Name ID is outside the source list.")))
                 continue
             try:
                 converted = to_game_text(str(translation).strip())
@@ -977,7 +974,7 @@ def import_xlsx_to_mod(
                         "Error",
                         "namelist.txt",
                         name_id,
-                        "The translated name exceeds the patched 30-byte safe limit.",
+                        t("The translated name exceeds the patched 30-byte safe limit."),
                     )
                 )
                 continue

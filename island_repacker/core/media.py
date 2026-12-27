@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..i18n import t
+
 from dataclasses import dataclass, field
 import json
 from pathlib import Path, PurePosixPath
@@ -81,7 +83,7 @@ def scan_images(romfs_root: Path) -> tuple[list[ImageAsset], list[str]]:
                     )
                 )
     else:
-        warnings.append("RomFS/Layout was not found.")
+        warnings.append(t("RomFS/Layout was not found."))
 
     model_root = romfs_root / "Model"
     if model_root.exists():
@@ -163,7 +165,7 @@ def import_asset_to_mod(
 ) -> Path:
     if asset.source_kind != "layout":
         raise RuntimeError(
-            "CGFX/BCMDL textures are preview/export only. Model texture import is not enabled yet."
+            t("CGFX/BCMDL textures are preview/export only. Model texture import is not enabled yet.")
         )
     source_arc = romfs_root / asset.relative_source_path
     destination_arc = mod_romfs_root / asset.relative_source_path
@@ -230,7 +232,7 @@ def export_assets(
         hashes.update(existing.get("files", {}))
     for number, asset in enumerate(assets, 1):
         if callback and (number == 1 or number % 50 == 0 or number == len(assets)):
-            callback(f"Exporting PNG {number:,}/{len(assets):,}: {asset.display_name}")
+            callback(t("Exporting PNG {0:,}/{1:,}: {2}", number, len(assets), asset.display_name))
         relative = png_export_relative_path(asset)
         output = destination / relative
         try:
@@ -455,7 +457,7 @@ def detect_colour_orders(
             match.legacy_v10 = False
             continue
         if callback and (number == 1 or number % 20 == 0 or number == len(pending)):
-            callback(f"Checking colour order {number:,}/{len(pending):,}: {match.relative}")
+            callback(t("Checking colour order {0:,}/{1:,}: {2}", number, len(pending), match.relative))
         try:
             archive = archives.get(match.asset.relative_source_path)
             if archive is None:
@@ -532,7 +534,7 @@ def import_png_plan(
         for match in items:
             done += 1
             if callback and (done == 1 or done % 20 == 0 or done == total):
-                callback(f"Importing PNG {done:,}/{total:,}: {match.relative}")
+                callback(t("Importing PNG {0:,}/{1:,}: {2}", done, total, match.relative))
             legacy = match.legacy_v10 if match.legacy_v10 is not None else default_legacy_v10
             legacy = legacy and _affected_by_v10(match.asset)
             try:
@@ -599,7 +601,7 @@ def create_video_preview(source: Path, destination: Path) -> Path:
     ffmpeg = find_ffmpeg()
     if ffmpeg is None:
         raise RuntimeError(
-            "FFmpeg was not found. Install imageio-ffmpeg or place ffmpeg.exe in PATH."
+            t("FFmpeg was not found. Install imageio-ffmpeg or place ffmpeg.exe in PATH.")
         )
     destination.parent.mkdir(parents=True, exist_ok=True)
 
@@ -655,4 +657,4 @@ def create_video_preview(source: Path, destination: Path) -> Path:
             return final_destination
     if destination.exists():
         destination.unlink()
-    raise RuntimeError(f"FFmpeg could not create a preview.\n{last_output[-2000:]}")
+    raise RuntimeError(t("FFmpeg could not create a preview.\n{0}", last_output[-2000:]))

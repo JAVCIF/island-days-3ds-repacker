@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..i18n import t
+
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from pathlib import Path
@@ -75,6 +77,7 @@ class CodeImportReport:
     output_path: Path | None = None
     source_sha256: str = ""
     output_sha256: str = ""
+    engine_patches: int = 0
     issues: list[CodeImportIssue] = field(default_factory=list)
 
     @property
@@ -142,8 +145,7 @@ def find_code_file(exefs_dir: Path) -> Path:
     if candidates:
         return candidates[0]
     raise CodeTextError(
-        f"A decompressed code.bin was not found in {exefs_dir}. "
-        "Extract the project again with ctrtool --decompresscode."
+        t("A decompressed code.bin was not found in {0}. Extract the project again with ctrtool --decompresscode.", exefs_dir)
     )
 
 
@@ -665,15 +667,14 @@ def to_code_game_text(text: str) -> str:
     try:
         converted.encode("utf-16le")
     except UnicodeEncodeError as exc:
-        raise CodeTextError(f"Unsupported character in executable translation: {exc}") from exc
+        raise CodeTextError(t("Unsupported character in executable translation: {0}", exc)) from exc
     # The game font only covers CP932 glyphs (plus the Spanish slots mapped
     # above); anything else would render as an empty box.
     try:
         converted.encode("cp932")
     except UnicodeEncodeError as exc:
         raise CodeTextError(
-            f"Unsupported character {exc.object[exc.start:exc.end]!r}: the game font has no glyph for it. "
-            "Replace it with a CP932-compatible symbol."
+            t("Unsupported character {0!r}: the game font has no glyph for it. Replace it with a CP932-compatible symbol.", exc.object[exc.start:exc.end])
         ) from exc
     return converted
 
@@ -717,8 +718,7 @@ def wrap_code_text(converted: str, width: int = 29, max_lines: int = 2) -> str:
         lines.append(remaining)
     if max_lines and len(lines) > max_lines:
         raise CodeTextError(
-            f"needs {len(lines)} lines of up to {width} characters; the maximum is {max_lines}. "
-            "Shorten it or move the break."
+            t("needs {0} lines of up to {1} characters; the maximum is {2}. Shorten it or move the break.", len(lines), width, max_lines)
         )
     return "\n".join(lines)
 
@@ -744,11 +744,11 @@ def _read_previous_translations(path: Path | None) -> dict[int, tuple[str, str |
         return {}
     workbook = load_workbook(path, data_only=False, read_only=True)
     if DATA_SHEET not in workbook.sheetnames:
-        raise CodeTextError(f"Workbook sheet {DATA_SHEET!r} was not found in {Path(path).name}.")
+        raise CodeTextError(t("Workbook sheet {0!r} was not found in {1}.", DATA_SHEET, Path(path).name))
     rows = workbook[DATA_SHEET].iter_rows(values_only=True)
     headers = [str(value).strip() if value is not None else "" for value in next(rows)]
     if "Offset" not in headers or "Translation" not in headers:
-        raise CodeTextError("The previous workbook has no Offset/Translation columns.")
+        raise CodeTextError(t("The previous workbook has no Offset/Translation columns."))
     offset_index, translation_index = headers.index("Offset"), headers.index("Translation")
     original_index = headers.index("Original") if "Original" in headers else None
     result: dict[int, tuple[str, str | None]] = {}
@@ -777,7 +777,7 @@ def export_code_text_to_xlsx(
     exheader_path = exefs_dir.parent / "exheader.bin"
     strings = scan_code_strings(code_path, exheader_path if exheader_path.is_file() else None)
     if not strings:
-        raise CodeTextError("No Japanese strings were found in code.bin.")
+        raise CodeTextError(t("No Japanese strings were found in code.bin."))
     blob = code_path.read_bytes()
     sections = parse_code_sections(exheader_path if exheader_path.is_file() else None, len(blob))
     free_total = sum(end - start for start, end in free_space_ranges(blob, sections))
@@ -791,9 +791,7 @@ def export_code_text_to_xlsx(
             "sjis": sum(1 for item in strings if item.encoding == ENCODING_SJIS),
         }
         callback(
-            f"Scanning {code_path.name}: {len(strings):,} strings ({counts['pool']} UTF-16 pool, "
-            f"{counts['inline']} embedded in code, {counts['sjis']} Shift-JIS). "
-            f"Free space for longer texts: {free_total:,} bytes."
+            t("Scanning {0}: {1:,} strings ({2} UTF-16 pool, {3} embedded in code, {4} Shift-JIS). Free space for longer texts: {5:,} bytes.", code_path.name, len(strings), counts['pool'], counts['inline'], counts['sjis'], free_total)
         )
 
     workbook = Workbook()
@@ -887,7 +885,7 @@ def export_code_text_to_xlsx(
     workbook.save(temporary)
     temporary.replace(destination)
     if callback and previous_workbook is not None:
-        callback(f"Carried over {carried:,} translations from {Path(previous_workbook).name}.")
+        callback(t("Carried over {0:,} translations from {1}.", carried, Path(previous_workbook).name))
     return destination, len(strings)
 
 
@@ -896,7 +894,7 @@ def _parse_offset(value) -> int:
         return value
     text = str(value or "").strip()
     if not text:
-        raise CodeTextError("Missing executable string offset.")
+        raise CodeTextError(t("Missing executable string offset."))
     return int(text, 16) if text.lower().startswith("0x") else int(text)
 
 
@@ -1081,13 +1079,13 @@ def import_code_text_xlsx(
 
     workbook = load_workbook(workbook_path, data_only=False)
     if DATA_SHEET not in workbook.sheetnames:
-        raise CodeTextError(f"Workbook sheet {DATA_SHEET!r} was not found.")
+        raise CodeTextError(t("Workbook sheet {0!r} was not found.", DATA_SHEET))
     metadata = _read_metadata(workbook)
     expected_hash = metadata.get("Source SHA-256", "").strip().lower()
     if expected_hash and expected_hash != source_hash.lower():
         raise CodeTextError(
-            "This workbook was exported from a different code.bin. Export a fresh workbook "
-            "from the currently loaded project before importing."
+            t("This workbook was exported from a different code.bin. Export a fresh workbook "
+            "from the currently loaded project before importing.")
         )
 
     worksheet = workbook[DATA_SHEET]
@@ -1098,7 +1096,7 @@ def import_code_text_xlsx(
     }
     missing = REQUIRED_HEADERS - set(header_map)
     if missing:
-        raise CodeTextError("Workbook is missing columns: " + ", ".join(sorted(missing)))
+        raise CodeTextError(t("Workbook is missing columns: ") + ", ".join(sorted(missing)))
 
     exheader_path = Path(exefs_dir).parent / "exheader.bin"
     sections = parse_code_sections(exheader_path if exheader_path.is_file() else None, len(source))
@@ -1119,7 +1117,7 @@ def import_code_text_xlsx(
         try:
             offset = _parse_offset(worksheet.cell(row, header_map["Offset"]).value)
         except (ValueError, TypeError, CodeTextError) as exc:
-            report.issues.append(CodeImportIssue("Error", None, f"Row {row}: {exc}"))
+            report.issues.append(CodeImportIssue("Error", None, t("Row {0}: {1}", row, exc)))
             continue
         original = str(worksheet.cell(row, header_map["Original"]).value or "")
         item = scanned.get(offset)
@@ -1131,7 +1129,7 @@ def import_code_text_xlsx(
             item = CodeString(row - 1, offset, None, "", original, len(original), encoding)
         elif item.original != original:
             report.issues.append(
-                CodeImportIssue("Error", offset, f"Row {row}: the original string no longer matches code.bin.")
+                CodeImportIssue("Error", offset, t("Row {0}: the original string no longer matches code.bin.", row))
             )
             continue
         # The slot comes from the verified original string, never from the
@@ -1144,8 +1142,7 @@ def import_code_text_xlsx(
                     CodeImportIssue(
                         "Warning",
                         offset,
-                        f"Row {row}: 'Max chars' was changed to {workbook_max}; the real slot limit "
-                        f"of {max_chars} characters is used instead.",
+                        t("Row {0}: 'Max chars' was changed to {1}; the real slot limit of {2} characters is used instead.", row, workbook_max, max_chars),
                     )
                 )
         except (TypeError, ValueError):
@@ -1153,14 +1150,14 @@ def import_code_text_xlsx(
         try:
             expected = encode_code_string(original, item.encoding)
         except UnicodeEncodeError:
-            report.issues.append(CodeImportIssue("Error", offset, f"Row {row}: invalid original text."))
+            report.issues.append(CodeImportIssue("Error", offset, t("Row {0}: invalid original text.", row)))
             continue
         if offset < 0 or offset + len(expected) > len(source):
-            report.issues.append(CodeImportIssue("Error", offset, f"Row {row}: offset is outside code.bin."))
+            report.issues.append(CodeImportIssue("Error", offset, t("Row {0}: offset is outside code.bin.", row)))
             continue
         if source[offset : offset + len(expected)] != expected:
             report.issues.append(
-                CodeImportIssue("Error", offset, f"Row {row}: the original string no longer matches code.bin.")
+                CodeImportIssue("Error", offset, t("Row {0}: the original string no longer matches code.bin.", row))
             )
             continue
         try:
@@ -1170,7 +1167,7 @@ def import_code_text_xlsx(
             converted = wrap_code_text(converted, wrap_width, allowed_lines)
             encoded = encode_code_string(converted, item.encoding)
         except (CodeTextError, UnicodeEncodeError) as exc:
-            report.issues.append(CodeImportIssue("Error", offset, f"Row {row}: {exc}"))
+            report.issues.append(CodeImportIssue("Error", offset, t("Row {0}: {1}", row, exc)))
             continue
         slot = len(expected)
         if len(encoded) <= slot:
@@ -1183,8 +1180,7 @@ def import_code_text_xlsx(
                 CodeImportIssue(
                     "Error",
                     offset,
-                    f"Row {row}: translation uses {len(converted)} characters; maximum is {max_chars} "
-                    f"(this string is {where} and cannot be moved). Shorten it before importing.",
+                    t("Row {0}: translation uses {1} characters; maximum is {2} (this string is {3} and cannot be moved). Shorten it before importing.", row, len(converted), max_chars, where),
                 )
             )
             continue
@@ -1212,9 +1208,7 @@ def import_code_text_xlsx(
                 CodeImportIssue(
                     "Error",
                     None,
-                    f"Not enough free space for the longer texts: {needed:,} bytes needed, "
-                    f"{report.free_space_total:,} available (free padding + reused slots). "
-                    "Shorten some of the moved translations.",
+                    t("Not enough free space for the longer texts: {0:,} bytes needed, {1:,} available (free padding + reused slots). Shorten some of the moved translations.", needed, report.free_space_total),
                 )
             )
         else:
@@ -1228,8 +1222,8 @@ def import_code_text_xlsx(
             CodeImportIssue(
                 "Error",
                 None,
-                "The workbook has no translations, so nothing was written and the current mod "
-                "code.bin was kept. Check that you selected the translated workbook.",
+                t("The workbook has no translations, so nothing was written and the current mod "
+                "code.bin was kept. Check that you selected the translated workbook."),
             )
         )
         return report
@@ -1240,7 +1234,7 @@ def import_code_text_xlsx(
     for number, (offset, replacement) in enumerate(in_place, 1):
         output[offset : offset + len(replacement)] = replacement
         if callback and (number == 1 or number % 100 == 0 or number == len(in_place)):
-            callback(f"Patching executable text {number:,}/{len(in_place):,} at 0x{offset:08X}")
+            callback(t("Patching executable text {0:,}/{1:,} at 0x{2:08X}", number, len(in_place), offset))
     for start, end in reused_slots:
         output[start:end] = bytes(end - start)
     for item, target, encoded, fallback in placements:
@@ -1256,26 +1250,37 @@ def import_code_text_xlsx(
         for pointer in item.pointers:
             current = struct.unpack_from("<I", output, pointer)[0]
             if current != item.virtual_address:
-                raise CodeTextError(f"Pointer at 0x{pointer:08X} changed unexpectedly; nothing was written.")
+                raise CodeTextError(t("Pointer at 0x{0:08X} changed unexpectedly; nothing was written.", pointer))
             struct.pack_into("<I", output, pointer, new_virtual)
         for reference in item.adr_refs:
             instruction = struct.unpack_from("<I", output, reference)[0]
             reference_section = _section_for_offset(sections, reference)
             address = reference_section.virtual_address + reference - reference_section.file_offset
             if _decode_adr(instruction, address) != item.virtual_address:
-                raise CodeTextError(f"Instruction at 0x{reference:08X} changed unexpectedly; nothing was written.")
+                raise CodeTextError(t("Instruction at 0x{0:08X} changed unexpectedly; nothing was written.", reference))
             rewritten = _encode_adr(instruction, address, new_virtual)
             if rewritten is None or _decode_adr(rewritten, address) != new_virtual:
-                raise CodeTextError(f"Cannot redirect the instruction at 0x{reference:08X}; nothing was written.")
+                raise CodeTextError(t("Cannot redirect the instruction at 0x{0:08X}; nothing was written.", reference))
             struct.pack_into("<I", output, reference, rewritten)
         report.free_space_used += len(encoded)
     report.moved_rows = len(placements)
     if callback and placements:
         callback(
-            f"Moved {len(placements):,} longer texts to free space "
-            f"({report.free_space_used:,}/{report.free_space_total:,} bytes)."
+            t("Moved {0:,} longer texts to free space ({1:,}/{2:,} bytes).", len(placements), report.free_space_used, report.free_space_total)
         )
     patches = in_place + [(item.offset, b"") for item, _t, _e, _f in placements]
+
+    from .engine_patches import EnginePatchError, apply_engine_patches
+
+    try:
+        changed = apply_engine_patches(output)
+    except EnginePatchError as exc:
+        # A different build: the text is still written, only the engine fix is skipped.
+        changed = 0
+        report.issues.append(CodeImportIssue("Warning", None, str(exc)))
+    report.engine_patches = changed
+    if callback and changed:
+        callback(t("Applied {0} engine fixes (backlog with long names).", changed))
 
     destination = Path(mod_exefs_dir) / "code.bin"
     destination.parent.mkdir(parents=True, exist_ok=True)

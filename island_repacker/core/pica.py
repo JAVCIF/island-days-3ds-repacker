@@ -12,6 +12,8 @@ in bit 0, which is the alpha bit.
 
 from __future__ import annotations
 
+from ..i18n import t
+
 import struct
 from typing import Final
 
@@ -149,7 +151,7 @@ def decode_pixel(data: bytes, pixel_index: int, fmt: str) -> Pixel:
         nibble = (packed >> 4) & 0xF if pixel_index & 1 else packed & 0xF
         value = expand_4(nibble)
         return (value, value, value, 255) if fmt == L4 else (255, 255, 255, value)
-    raise PicaError(f"Per-pixel decoding is not available for {fmt}.")
+    raise PicaError(t("Per-pixel decoding is not available for {0}.", fmt))
 
 
 def encode_pixel(pixel: Pixel, fmt: str) -> bytes:
@@ -175,13 +177,13 @@ def encode_pixel(pixel: Pixel, fmt: str) -> bytes:
         return bytes((alpha,))
     if fmt == LA4:
         return bytes((((luma(red, green, blue) >> 4) << 4) | (alpha >> 4),))
-    raise PicaError(f"Encoding is not supported for {fmt}.")
+    raise PicaError(t("Encoding is not supported for {0}.", fmt))
 
 
 def bytes_per_pixel(fmt: str) -> int:
     bits = BITS_PER_PIXEL.get(fmt)
     if bits is None or bits % 8 or fmt in (ETC1, ETC1A4):
-        raise PicaError(f"{fmt} is not a byte-aligned uncompressed format.")
+        raise PicaError(t("{0} is not a byte-aligned uncompressed format.", fmt))
     return bits // 8
 
 
@@ -208,7 +210,7 @@ def decode_etc1_block(raw_block: bytes) -> list[list[Pixel]]:
     """Decode one 4x4 ETC1 block; result is indexed ``[y][x]``."""
 
     if len(raw_block) != 8:
-        raise PicaError("Incomplete ETC1 block.")
+        raise PicaError(t("Incomplete ETC1 block."))
 
     # Nintendo stores each 64-bit block little-endian; ETC1 fields are defined
     # big-endian, so reverse before reading canonical bit positions.
@@ -261,7 +263,7 @@ def decode_etc_alpha_block(alpha_block: bytes) -> list[list[int]]:
     """Decode the 4-bit alpha block of ETC1A4; nibble ``x * 4 + y``. Indexed ``[y][x]``."""
 
     if len(alpha_block) != 8:
-        raise PicaError("Incomplete ETC1A4 alpha block.")
+        raise PicaError(t("Incomplete ETC1A4 alpha block."))
     packed = int.from_bytes(alpha_block, "little")
     return [[expand_4((packed >> (4 * (x * 4 + y))) & 0xF) for x in range(4)] for y in range(4)]
 

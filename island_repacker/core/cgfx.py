@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..i18n import t
+
 from dataclasses import dataclass
 from pathlib import Path
 import struct
@@ -63,7 +65,7 @@ class CgfxScanResult:
 
 def _u32(blob: bytes, offset: int) -> int:
     if offset < 0 or offset + 4 > len(blob):
-        raise CgfxError("Unexpected end of CGFX data.")
+        raise CgfxError(t("Unexpected end of CGFX data."))
     return struct.unpack_from("<I", blob, offset)[0]
 
 
@@ -79,13 +81,13 @@ def _read_cstring(blob: bytes, offset: int) -> str:
 def _base_level_size(width: int, height: int, format_id: int) -> int:
     fmt = CGFX_FORMAT_NAMES.get(format_id)
     if fmt is None:
-        raise CgfxError(f"Unsupported CGFX texture format {format_id:#x}.")
+        raise CgfxError(t("Unsupported CGFX texture format {0:#x}.", format_id))
     return (width * height * pica.BITS_PER_PIXEL[fmt] + 7) // 8
 
 
 def parse_cgfx_textures(blob: bytes) -> CgfxScanResult:
     if len(blob) < 0x14 or blob[:4] != b"CGFX":
-        raise CgfxError("The selected file is not a CGFX resource.")
+        raise CgfxError(t("The selected file is not a CGFX resource."))
 
     resource_type = "CGFX"
     for magic, label in ((b"CMDL", "BCMDL model"), (b"CENV", "BCENV environment")):
@@ -160,7 +162,7 @@ def _decode_uncompressed_texture(data: bytes, width: int, height: int, format_id
     fmt = CGFX_FORMAT_NAMES[format_id]
     expected = (width * height * pica.BITS_PER_PIXEL[fmt] + 7) // 8
     if len(data) < expected:
-        raise CgfxError("The CGFX texture payload is shorter than expected.")
+        raise CgfxError(t("The CGFX texture payload is shorter than expected."))
 
     image = Image.new("RGBA", (width, height))
     pixels = image.load()
@@ -175,7 +177,7 @@ def _decode_etc_texture(data: bytes, width: int, height: int, with_alpha: bool) 
     bytes_per_block = 16 if with_alpha else 8
     expected = (width // 4) * (height // 4) * bytes_per_block
     if len(data) < expected:
-        raise CgfxError("The ETC payload is shorter than expected.")
+        raise CgfxError(t("The ETC payload is shorter than expected."))
 
     image = Image.new("RGBA", (width, height))
     pixels = image.load()
@@ -214,7 +216,7 @@ def decode_cgfx_texture(blob: bytes, info: CgfxTextureInfo) -> Image.Image:
         return _decode_etc_texture(payload, info.width, info.height, with_alpha=True)
     if info.format_id in CGFX_FORMAT_NAMES:
         return _decode_uncompressed_texture(payload, info.width, info.height, info.format_id)
-    raise CgfxError(f"Preview for CGFX format {info.format_id:#x} is not implemented.")
+    raise CgfxError(t("Preview for CGFX format {0:#x} is not implemented.", info.format_id))
 
 
 def decode_cgfx_texture_from_path(path: Path, info: CgfxTextureInfo) -> Image.Image:

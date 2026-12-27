@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 import traceback
 
 from PIL import Image
 from PIL.ImageQt import ImageQt
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Qt, QUrl, Signal, Slot
-from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
+from PySide6.QtCore import QObject, QProcess, QRunnable, QThreadPool, Qt, QUrl, Signal, Slot
+from PySide6.QtGui import QActionGroup, QDesktopServices, QIcon, QPixmap
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -71,7 +73,9 @@ from ..core.media import (
     video_preview_name,
 )
 from ..core.movie import DEFAULT_BITRATE_KBPS, export_usm_for_editing, import_video_to_usm
+from ..i18n import current_language, resolve, save_choice, saved_choice, t
 from ..core.patches import PatchError, apply_common_patch
+from ..core.engine_patches import EnginePatchError, apply_engine_patches_to_mod
 from ..core.resources import resource_path
 from ..core.scripts import ImportIssue, export_scripts_to_xlsx, import_xlsx_to_mod
 
@@ -110,9 +114,9 @@ class PathRow(QWidget):
     def __init__(self, mode: str = "file", file_filter: str = "All files (*)") -> None:
         super().__init__()
         self.mode = mode
-        self.file_filter = file_filter
+        self.file_filter = t(file_filter)
         self.edit = QLineEdit()
-        self.button = QPushButton("Browse…")
+        self.button = QPushButton(t("Browse…"))
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.edit, 1)
@@ -122,11 +126,11 @@ class PathRow(QWidget):
     def browse(self) -> None:
         initial = self.edit.text().strip() or str(Path.home())
         if self.mode == "directory":
-            selected = QFileDialog.getExistingDirectory(self, "Select folder", initial)
+            selected = QFileDialog.getExistingDirectory(self, t("Select folder"), initial)
         elif self.mode == "save":
-            selected, _ = QFileDialog.getSaveFileName(self, "Save file", initial, self.file_filter)
+            selected, _ = QFileDialog.getSaveFileName(self, t("Save file"), initial, self.file_filter)
         else:
-            selected, _ = QFileDialog.getOpenFileName(self, "Select file", initial, self.file_filter)
+            selected, _ = QFileDialog.getOpenFileName(self, t("Select file"), initial, self.file_filter)
         if selected:
             self.edit.setText(selected)
 
@@ -140,7 +144,7 @@ class PathRow(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("Island Days 3DS Translation Repacker")
+        self.setWindowTitle(t("Island Days 3DS Translation Repacker"))
         icon_path = resource_path("resources/prog.ico")
         if icon_path.exists():
             self.setWindowIcon(QIcon(str(icon_path)))
@@ -171,48 +175,96 @@ class MainWindow(QMainWindow):
         self._build_media_tab()
         self._build_audio_tab()
         self._build_output_tab()
-        self.statusBar().showMessage("Ready")
+        self._build_language_menu()
+        self.statusBar().showMessage(t("Ready"))
+
+    # ------------------------------------------------------------------ Language
+    def _build_language_menu(self) -> None:
+        menu = self.menuBar().addMenu(t("Language"))
+        group = QActionGroup(self)
+        group.setExclusive(True)
+        chosen = saved_choice()
+        for code, label in (("auto", t("Automatic (system)")), ("en", "English"), ("es", "Español")):
+            action = menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(code == chosen)
+            action.triggered.connect(lambda _checked=False, value=code: self.change_language(value))
+            group.addAction(action)
+
+    def change_language(self, choice: str) -> None:
+        save_choice(choice)
+        if resolve(choice) == current_language():
+            return
+        answer = QMessageBox.question(
+            self,
+            t("Language"),
+            t("The new language is applied when the program restarts. Restart now?"),
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        arguments = sys.argv[1:] if getattr(sys, "frozen", False) else sys.argv[:]
+        arguments = [value for value in arguments if not value.startswith("--project=")]
+        config = self._config_from_fields()
+        if config.work_root:
+            try:
+                config.save()
+                arguments.append(f"--project={config.config_path}")
+            except OSError:
+                pass
+        if QProcess.startDetached(sys.executable, arguments):
+            QApplication.instance().quit()
+        else:
+            QMessageBox.warning(self, t("Language"), t("Could not restart automatically. Close and open the program again."))
+
+    def open_project_file(self, path: str) -> None:
+        try:
+            self.config = ProjectConfig.load(path)
+        except Exception:  # noqa: BLE001 - a missing project simply opens empty
+            return
+        self._load_fields_from_config()
 
     # ------------------------------------------------------------------ Project
     def _build_project_tab(self) -> None:
         tab = QWidget()
         layout = QVBoxLayout(tab)
 
-        paths_group = QGroupBox("Project paths")
+        paths_group = QGroupBox(t("Project paths"))
         form = QFormLayout(paths_group)
         self.game_path = PathRow("file", "Nintendo 3DS image (*.3ds *.cci *.3dz);;All files (*)")
         self.work_path = PathRow("directory")
         self.mods_path = PathRow("directory")
         self.ctrtool_path = PathRow("file", "ctrtool (ctrtool.exe);;Executables (*.exe);;All files (*)")
-        form.addRow("Game .3ds:", self.game_path)
-        form.addRow("Parent folder for 3DS_WORK:", self.work_path)
-        form.addRow("Azahar game mod folder:", self.mods_path)
-        form.addRow("External ctrtool override (optional):", self.ctrtool_path)
+        form.addRow(t("Game .3ds:"), self.game_path)
+        form.addRow(t("Parent folder for 3DS_WORK:"), self.work_path)
+        form.addRow(t("Azahar game mod folder:"), self.mods_path)
+        form.addRow(t("External ctrtool override (optional):"), self.ctrtool_path)
         layout.addWidget(paths_group)
 
         button_row = QHBoxLayout()
-        self.extract_button = QPushButton("Extract / rebuild 3DS_WORK")
-        self.load_project_button = QPushButton("Load existing project JSON")
-        self.save_project_button = QPushButton("Save project")
+        self.extract_button = QPushButton(t("Extract / rebuild 3DS_WORK"))
+        self.load_project_button = QPushButton(t("Load existing project JSON"))
+        self.save_project_button = QPushButton(t("Save project"))
         button_row.addWidget(self.extract_button)
         button_row.addWidget(self.load_project_button)
         button_row.addWidget(self.save_project_button)
         button_row.addStretch(1)
         layout.addLayout(button_row)
 
-        self.project_summary = QLabel("No project loaded.")
+        self.project_summary = QLabel(t("No project loaded."))
         self.project_summary.setWordWrap(True)
         layout.addWidget(self.project_summary)
 
         self.log = QTextEdit()
         self.log.setReadOnly(True)
-        self.log.setPlaceholderText("ctrtool and processing logs appear here.")
+        self.log.setPlaceholderText(t("ctrtool and processing logs appear here."))
         layout.addWidget(self.log, 1)
 
         self.extract_button.clicked.connect(self.extract_project)
         self.save_project_button.clicked.connect(self.save_project)
         self.load_project_button.clicked.connect(self.load_project)
-        self.tabs.addTab(tab, "Project")
+        self.tabs.addTab(tab, t("Project"))
 
     def _config_from_fields(self) -> ProjectConfig:
         previous = self.config
@@ -234,32 +286,32 @@ class MainWindow(QMainWindow):
     def save_project(self) -> None:
         self.config = self._config_from_fields()
         if not self.config.work_root:
-            QMessageBox.warning(self, "Missing path", "Select the parent folder for 3DS_WORK.")
+            QMessageBox.warning(self, t("Missing path"), t("Select the parent folder for 3DS_WORK."))
             return
         self.config.save()
         self.refresh_summary()
-        self.statusBar().showMessage(f"Project saved: {self.config.config_path}", 5000)
+        self.statusBar().showMessage(t("Project saved: {0}", self.config.config_path), 5000)
 
     def load_project(self) -> None:
         selected, _ = QFileDialog.getOpenFileName(
             self,
-            "Open Island Days project",
+            t("Open Island Days project"),
             str(Path.home()),
-            "Project JSON (island_days_project.json *.json)",
+            t("Project JSON (island_days_project.json *.json)"),
         )
         if not selected:
             return
         try:
             self.config = ProjectConfig.load(selected)
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, "Could not load project", str(exc))
+            QMessageBox.critical(self, t("Could not load project"), str(exc))
             return
         self._load_fields_from_config()
 
     def extract_project(self) -> None:
         self.config = self._config_from_fields()
         if not self.config.game_3ds or not self.config.work_root:
-            QMessageBox.warning(self, "Missing paths", "Select the game and the 3DS_WORK parent folder.")
+            QMessageBox.warning(self, t("Missing paths"), t("Select the game and the 3DS_WORK parent folder."))
             return
         self.log.clear()
         self.extract_button.setEnabled(False)
@@ -269,7 +321,7 @@ class MainWindow(QMainWindow):
             self.ctrtool_path.text() or None,
         )
         worker.signals.progress.connect(self.log.append)
-        worker.signals.error.connect(lambda error: QMessageBox.critical(self, "Extraction failed", error))
+        worker.signals.error.connect(lambda error: QMessageBox.critical(self, t("Extraction failed"), error))
         worker.signals.result.connect(self._extraction_finished)
         worker.signals.finished.connect(lambda: self.extract_button.setEnabled(True))
         self.thread_pool.start(worker)
@@ -279,11 +331,11 @@ class MainWindow(QMainWindow):
         self.config.main_app = str(result.main_app)
         self.config.save()
         self.refresh_summary()
-        self.statusBar().showMessage("Extraction completed.", 6000)
+        self.statusBar().showMessage(t("Extraction completed."), 6000)
         QMessageBox.information(
             self,
-            "Extraction complete",
-            f"RomFS: {result.romfs_dir}\nExeFS: {result.exefs_dir}\nTitle ID: {result.title_id or 'not detected'}",
+            t("Extraction complete"),
+            t("RomFS: {0}\nExeFS: {1}\nTitle ID: {2}", result.romfs_dir, result.exefs_dir, result.title_id or 'not detected'),
         )
 
     def refresh_summary(self) -> None:
@@ -291,10 +343,7 @@ class MainWindow(QMainWindow):
         exefs = self.config.exefs_dir
         mod = self.config.mod_romfs_dir if self.config.mod_game_root else Path("(not configured)")
         self.project_summary.setText(
-            f"Title ID: {self.config.title_id or 'unknown'}\n"
-            f"RomFS: {romfs} {'✓' if romfs.exists() else '✗'}\n"
-            f"ExeFS: {exefs} {'✓' if exefs.exists() else '✗'}\n"
-            f"Mod output: {mod}"
+            t("Title ID: {0}\nRomFS: {1} {2}\nExeFS: {3} {4}\nMod output: {5}", self.config.title_id or 'unknown', romfs, '✓' if romfs.exists() else '✗', exefs, '✓' if exefs.exists() else '✗', mod)
         )
 
     # ------------------------------------------------------------------ Scripts
@@ -303,35 +352,35 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(tab)
 
         info = QLabel(
-            "Excel import rules: normal Spanish is accepted; use <br>, [br] or a real cell line break. "
+            t("Excel import rules: normal Spanish is accepted; use <br>, [br] or a real cell line break. "
             "Breaks do not count. At 64 visible characters the remaining text is appended as a new "
-            "settext/bwait page."
+            "settext/bwait page.")
         )
         info.setWordWrap(True)
         layout.addWidget(info)
 
-        paths_group = QGroupBox("Workbook")
+        paths_group = QGroupBox(t("Workbook"))
         form = QFormLayout(paths_group)
         self.xlsx_export_path = PathRow("save", "Excel workbook (*.xlsx)")
         self.xlsx_import_path = PathRow("file", "Excel workbook (*.xlsx)")
-        form.addRow("Export to:", self.xlsx_export_path)
-        form.addRow("Import from:", self.xlsx_import_path)
+        form.addRow(t("Export to:"), self.xlsx_export_path)
+        form.addRow(t("Import from:"), self.xlsx_import_path)
         layout.addWidget(paths_group)
 
         buttons = QHBoxLayout()
-        self.export_scripts_button = QPushButton("Export scripts to XLSX")
-        self.import_scripts_button = QPushButton("Import / overwrite XLSX into mod")
+        self.export_scripts_button = QPushButton(t("Export scripts to XLSX"))
+        self.import_scripts_button = QPushButton(t("Import / overwrite XLSX into mod"))
         self.import_scripts_button.setToolTip(
-            "Rebuild translated script files from the original RomFS and overwrite the current mod output. "
-            "Generated continuation pages never stack between imports."
+            t("Rebuild translated script files from the original RomFS and overwrite the current mod output. "
+            "Generated continuation pages never stack between imports.")
         )
-        self.patch_on_import = QCheckBox("Apply Spanish font + long-name patch after import")
+        self.patch_on_import = QCheckBox(t("Apply Spanish font + long-name patch after import"))
         self.patch_on_import.setChecked(True)
-        self.patch_selection_cleanup = QCheckBox("Patch animated selection branches")
+        self.patch_selection_cleanup = QCheckBox(t("Patch animated selection branches"))
         self.patch_selection_cleanup.setChecked(True)
         self.patch_selection_cleanup.setToolTip(
-            "Clear the selector rendering state on choice branches that animate or wait before their next text. "
-            "The patch is applied even when that script has no translated rows."
+            t("Clear the selector rendering state on choice branches that animate or wait before their next text. "
+            "The patch is applied even when that script has no translated rows.")
         )
         buttons.addWidget(self.export_scripts_button)
         buttons.addWidget(self.import_scripts_button)
@@ -346,21 +395,21 @@ class MainWindow(QMainWindow):
 
         self.export_scripts_button.clicked.connect(self.export_scripts)
         self.import_scripts_button.clicked.connect(self.import_scripts)
-        self.tabs.addTab(tab, "Scripts / Excel")
+        self.tabs.addTab(tab, t("Scripts / Excel"))
 
     def _validate_ready(self, require_mod: bool = False) -> bool:
         self.config = self._config_from_fields()
         if not self.config.romfs_dir.exists():
-            QMessageBox.warning(self, "RomFS missing", "Extract or load a project with a valid RomFS first.")
+            QMessageBox.warning(self, t("RomFS missing"), t("Extract or load a project with a valid RomFS first."))
             return False
         if require_mod and not self.config.mod_game_root:
-            QMessageBox.warning(self, "Mod path missing", "Select Azahar's game mod folder on the Project tab.")
+            QMessageBox.warning(self, t("Mod path missing"), t("Select Azahar's game mod folder on the Project tab."))
             return False
         return True
 
     def _set_script_export_busy(self, busy: bool) -> None:
         self.export_scripts_button.setEnabled(not busy)
-        self.export_scripts_button.setText("Exporting XLSX…" if busy else "Export scripts to XLSX")
+        self.export_scripts_button.setText(t("Exporting XLSX…") if busy else t("Export scripts to XLSX"))
 
     def export_scripts(self) -> None:
         if self._script_export_worker is not None:
@@ -382,7 +431,7 @@ class MainWindow(QMainWindow):
 
     def _script_export_failed(self, error: str) -> None:
         self._set_script_export_busy(False)
-        QMessageBox.critical(self, "Export failed", error)
+        QMessageBox.critical(self, t("Export failed"), error)
 
     def _script_export_finished(self) -> None:
         self._set_script_export_busy(False)
@@ -391,13 +440,13 @@ class MainWindow(QMainWindow):
     def _scripts_exported(self, result) -> None:
         self._set_script_export_busy(False)
         files, rows = result
-        self.script_report.append(f"Exported {rows:,} translatable rows from {files:,} script files.")
-        self.statusBar().showMessage("Excel export completed.", 5000)
+        self.script_report.append(t("Exported {0:,} translatable rows from {1:,} script files.", rows, files))
+        self.statusBar().showMessage(t("Excel export completed."), 5000)
 
     def _set_script_import_busy(self, busy: bool) -> None:
         self.import_scripts_button.setEnabled(not busy)
         self.import_scripts_button.setText(
-            "Importing XLSX…" if busy else "Import / overwrite XLSX into mod"
+            t("Importing XLSX…") if busy else t("Import / overwrite XLSX into mod")
         )
 
     def import_scripts(self) -> None:
@@ -407,7 +456,7 @@ class MainWindow(QMainWindow):
             return
         workbook = Path(self.xlsx_import_path.text())
         if not workbook.is_file():
-            QMessageBox.warning(self, "Workbook missing", "Select a valid .xlsx workbook.")
+            QMessageBox.warning(self, t("Workbook missing"), t("Select a valid .xlsx workbook."))
             return
         worker = Worker(
             import_xlsx_to_mod,
@@ -429,7 +478,7 @@ class MainWindow(QMainWindow):
         # Re-enable before displaying a modal message, so the control never remains
         # disabled if signal delivery order differs between source and frozen builds.
         self._set_script_import_busy(False)
-        QMessageBox.critical(self, "Import failed", error)
+        QMessageBox.critical(self, t("Import failed"), error)
 
     def _script_import_finished(self) -> None:
         self._set_script_import_busy(False)
@@ -446,41 +495,43 @@ class MainWindow(QMainWindow):
                 if not patch_result.already_applied:
                     report.written_files.append("Layout/common.arc")
                 font_patch_note = patch_result.summary()
+                if apply_engine_patches_to_mod(self.config.exefs_dir, self.config.mod_exefs_dir):
+                    font_patch_note += "\n" + "Backlog fix for long names applied to exefs/code.bin."
                 for path in patch_result.dropped_edits:
                     report.issues.append(
                         ImportIssue("Warning", "common.arc", None, f"Edited resource {path} could not be kept.")
                     )
-            except PatchError as exc:
+            except (PatchError, EnginePatchError) as exc:
                 report.issues.append(ImportIssue("Error", "common.arc", None, str(exc)))
 
         self.script_report.clear()
-        self.script_report.append(f"Translated rows: {report.translated_rows:,}")
-        self.script_report.append(f"Extra pages generated: {report.generated_pages:,}")
-        self.script_report.append(f"Animated selection routes patched: {report.selection_routes_patched:,}")
-        self.script_report.append(f"Files written: {len(report.written_files):,}")
-        self.script_report.append(f"Files reverted to original: {len(report.removed_files):,}")
+        self.script_report.append(t("Translated rows: {0:,}", report.translated_rows))
+        self.script_report.append(t("Extra pages generated: {0:,}", report.generated_pages))
+        self.script_report.append(t("Animated selection routes patched: {0:,}", report.selection_routes_patched))
+        self.script_report.append(t("Files written: {0:,}", len(report.written_files)))
+        self.script_report.append(t("Files reverted to original: {0:,}", len(report.removed_files)))
         if font_patch_note:
             self.script_report.append(font_patch_note)
         if report.selection_patch_details:
-            self.script_report.append("\nSelection cleanup patches:")
+            self.script_report.append(t("\nSelection cleanup patches:"))
             for detail in report.selection_patch_details:
                 self.script_report.append("- " + detail)
         if report.written_files:
-            self.script_report.append("\nWritten files:\n" + "\n".join(sorted(set(report.written_files))))
+            self.script_report.append(t("\nWritten files:\n") + "\n".join(sorted(set(report.written_files))))
         if report.removed_files:
             self.script_report.append(
-                "\nRemoved mod overrides (the game now falls back to the original):\n"
+                t("\nRemoved mod overrides (the game now falls back to the original):\n")
                 + "\n".join(sorted(set(report.removed_files)))
             )
         if report.issues:
-            self.script_report.append("\nValidation report:")
+            self.script_report.append(t("\nValidation report:"))
             for issue in report.issues:
                 line = f" line {issue.line_id}" if issue.line_id else ""
-                self.script_report.append(f"[{issue.severity}] {issue.file}{line}: {issue.message}")
+                self.script_report.append(f"[{t(issue.severity)}] {issue.file}{line}: {issue.message}")
         if report.has_errors:
-            QMessageBox.warning(self, "Import completed with errors", "Review the validation report before testing.")
+            QMessageBox.warning(self, t("Import completed with errors"), t("Review the validation report before testing."))
         else:
-            QMessageBox.information(self, "Import complete", "The translated scripts were written to the mod folder.")
+            QMessageBox.information(self, t("Import complete"), t("The translated scripts were written to the mod folder."))
 
     # -------------------------------------------------------- Executable text
     def _build_code_text_tab(self) -> None:
@@ -488,48 +539,48 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(tab)
 
         info = QLabel(
-            "Exports Japanese UTF-16LE strings embedded in the decompressed ExeFS code.bin. "
+            t("Exports Japanese UTF-16LE strings embedded in the decompressed ExeFS code.bin. "
             "Write normal Spanish in Translation; import converts ASCII to full-width and maps "
             "áéíóúüñ¿¡ through the patched common.arc glyphs. Executable strings use fixed slots, "
-            "so each translation must fit the Max chars value shown in Excel."
+            "so each translation must fit the Max chars value shown in Excel.")
         )
         info.setWordWrap(True)
         layout.addWidget(info)
 
-        paths_group = QGroupBox("Executable workbook")
+        paths_group = QGroupBox(t("Executable workbook"))
         form = QFormLayout(paths_group)
         self.code_xlsx_export_path = PathRow("save", "Excel workbook (*.xlsx)")
         self.code_xlsx_import_path = PathRow("file", "Excel workbook (*.xlsx)")
-        form.addRow("Export to:", self.code_xlsx_export_path)
-        form.addRow("Import from:", self.code_xlsx_import_path)
+        form.addRow(t("Export to:"), self.code_xlsx_export_path)
+        form.addRow(t("Import from:"), self.code_xlsx_import_path)
         wrap_row = QHBoxLayout()
         self.code_wrap_width = QSpinBox()
         self.code_wrap_width.setRange(0, 80)
         self.code_wrap_width.setValue(29)
-        self.code_wrap_width.setSpecialValueText("Off")
-        self.code_wrap_width.setSuffix(" chars")
+        self.code_wrap_width.setSpecialValueText(t("Off"))
+        self.code_wrap_width.setSuffix(t(" chars"))
         self.code_wrap_width.setToolTip(
-            "Lines longer than this are broken at the last space that fits (words are never cut "
-            "unless a single word is longer). Manual breaks: <br>, [br] or Alt+Enter in the cell."
+            t("Lines longer than this are broken at the last space that fits (words are never cut "
+            "unless a single word is longer). Manual breaks: <br>, [br] or Alt+Enter in the cell.")
         )
         self.code_max_lines = QSpinBox()
         self.code_max_lines.setRange(1, 9)
         self.code_max_lines.setValue(2)
         self.code_max_lines.setToolTip(
-            "Maximum lines per text. Texts that already have more lines in the original keep that count."
+            t("Maximum lines per text. Texts that already have more lines in the original keep that count.")
         )
-        wrap_row.addWidget(QLabel("Wrap at"))
+        wrap_row.addWidget(QLabel(t("Wrap at")))
         wrap_row.addWidget(self.code_wrap_width)
-        wrap_row.addWidget(QLabel("Max lines"))
+        wrap_row.addWidget(QLabel(t("Max lines")))
         wrap_row.addWidget(self.code_max_lines)
         wrap_row.addStretch(1)
-        form.addRow("Line breaks:", wrap_row)
+        form.addRow(t("Line breaks:"), wrap_row)
         layout.addWidget(paths_group)
 
         buttons = QHBoxLayout()
-        self.export_code_text_button = QPushButton("Export code.bin text to XLSX")
-        self.import_code_text_button = QPushButton("Import / overwrite XLSX into mod ExeFS")
-        self.patch_font_on_code_import = QCheckBox("Apply Spanish font patch after import")
+        self.export_code_text_button = QPushButton(t("Export code.bin text to XLSX"))
+        self.import_code_text_button = QPushButton(t("Import / overwrite XLSX into mod ExeFS"))
+        self.patch_font_on_code_import = QCheckBox(t("Apply Spanish font patch after import"))
         self.patch_font_on_code_import.setChecked(True)
         buttons.addWidget(self.export_code_text_button)
         buttons.addWidget(self.import_code_text_button)
@@ -540,24 +591,24 @@ class MainWindow(QMainWindow):
         self.code_text_report = QTextEdit()
         self.code_text_report.setReadOnly(True)
         self.code_text_report.setPlaceholderText(
-            "Export/import status and fixed-slot validation errors appear here."
+            t("Export/import status and fixed-slot validation errors appear here.")
         )
         layout.addWidget(self.code_text_report, 1)
 
         self.export_code_text_button.clicked.connect(self.export_code_text)
         self.import_code_text_button.clicked.connect(self.import_code_text)
-        self.tabs.addTab(tab, "Executable text")
+        self.tabs.addTab(tab, t("Executable text"))
 
     def _set_code_export_busy(self, busy: bool) -> None:
         self.export_code_text_button.setEnabled(not busy)
         self.export_code_text_button.setText(
-            "Exporting code text…" if busy else "Export code.bin text to XLSX"
+            t("Exporting code text…") if busy else t("Export code.bin text to XLSX")
         )
 
     def _set_code_import_busy(self, busy: bool) -> None:
         self.import_code_text_button.setEnabled(not busy)
         self.import_code_text_button.setText(
-            "Importing code text…" if busy else "Import / overwrite XLSX into mod ExeFS"
+            t("Importing code text…") if busy else t("Import / overwrite XLSX into mod ExeFS")
         )
 
     def export_code_text(self) -> None:
@@ -568,7 +619,7 @@ class MainWindow(QMainWindow):
         try:
             find_code_file(self.config.exefs_dir)
         except CodeTextError as exc:
-            QMessageBox.warning(self, "code.bin missing", str(exc))
+            QMessageBox.warning(self, t("code.bin missing"), str(exc))
             return
 
         output = self.code_xlsx_export_path.text()
@@ -583,10 +634,8 @@ class MainWindow(QMainWindow):
         if existing is not None:
             answer = QMessageBox.question(
                 self,
-                "Keep translations?",
-                f"Carry over the translations from an existing workbook?\n\n{existing}\n\n"
-                "Rows are matched by offset and only when the original text is unchanged. "
-                "Choose No to export an empty workbook.",
+                t("Keep translations?"),
+                t("Carry over the translations from an existing workbook?\n\n{0}\n\nRows are matched by offset and only when the original text is unchanged. Choose No to export an empty workbook.", existing),
                 QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
                 QMessageBox.Yes,
             )
@@ -600,10 +649,8 @@ class MainWindow(QMainWindow):
             if filled:
                 confirm = QMessageBox.warning(
                     self,
-                    "Overwrite translated workbook?",
-                    f"{destination_path.name} already contains {filled:,} translations.\n\n"
-                    "Exporting without carrying them over will REPLACE it with an empty workbook. "
-                    "Continue?",
+                    t("Overwrite translated workbook?"),
+                    t("{0} already contains {1:,} translations.\n\nExporting without carrying them over will REPLACE it with an empty workbook. Continue?", destination_path.name, filled),
                     QMessageBox.Yes | QMessageBox.No,
                     QMessageBox.No,
                 )
@@ -621,16 +668,16 @@ class MainWindow(QMainWindow):
 
     def _code_export_failed(self, error: str) -> None:
         self._set_code_export_busy(False)
-        self.code_text_report.append("Export error: " + error)
-        QMessageBox.critical(self, "Executable text export failed", error)
+        self.code_text_report.append(t("Export error: ") + error)
+        QMessageBox.critical(self, t("Executable text export failed"), error)
 
     def _code_exported(self, result) -> None:
         self._set_code_export_busy(False)
         destination, count = result
         self.code_text_report.append(
-            f"Exported {count:,} Japanese executable strings to {destination}"
+            t("Exported {0:,} Japanese executable strings to {1}", count, destination)
         )
-        self.statusBar().showMessage("code.bin text export completed.", 5000)
+        self.statusBar().showMessage(t("code.bin text export completed."), 5000)
 
     def _code_export_finished(self) -> None:
         self._set_code_export_busy(False)
@@ -643,12 +690,12 @@ class MainWindow(QMainWindow):
             return
         workbook = Path(self.code_xlsx_import_path.text())
         if not workbook.is_file():
-            QMessageBox.warning(self, "Workbook missing", "Select a valid executable-text .xlsx workbook.")
+            QMessageBox.warning(self, t("Workbook missing"), t("Select a valid executable-text .xlsx workbook."))
             return
         try:
             find_code_file(self.config.exefs_dir)
         except CodeTextError as exc:
-            QMessageBox.warning(self, "code.bin missing", str(exc))
+            QMessageBox.warning(self, t("code.bin missing"), str(exc))
             return
 
         worker = Worker(
@@ -669,58 +716,57 @@ class MainWindow(QMainWindow):
 
     def _code_import_failed(self, error: str) -> None:
         self._set_code_import_busy(False)
-        self.code_text_report.append("Import error: " + error)
-        QMessageBox.critical(self, "Executable text import failed", error)
+        self.code_text_report.append(t("Import error: ") + error)
+        QMessageBox.critical(self, t("Executable text import failed"), error)
 
     def _code_imported(self, report) -> None:
         # Restore the control before any modal dialog. finished repeats this as
         # a safety net, matching the hardened scenario-script worker lifecycle.
         self._set_code_import_busy(False)
         self.code_text_report.clear()
-        self.code_text_report.append(f"Translated rows: {report.translated_rows:,}")
+        self.code_text_report.append(t("Translated rows: {0:,}", report.translated_rows))
         if report.free_space_total:
             self.code_text_report.append(
-                f"Longer texts moved to free space: {report.moved_rows:,} "
-                f"({report.free_space_used:,}/{report.free_space_total:,} bytes used)"
+                t("Longer texts moved to free space: {0:,} ({1:,}/{2:,} bytes used)", report.moved_rows, report.free_space_used, report.free_space_total)
             )
-        self.code_text_report.append(f"Source SHA-256: {report.source_sha256}")
+        self.code_text_report.append(t("Source SHA-256: {0}", report.source_sha256))
         if report.output_path:
-            self.code_text_report.append(f"Written: {report.output_path}")
+            self.code_text_report.append(t("Written: {0}", report.output_path))
             if report.backup_path:
-                self.code_text_report.append(f"Previous mod code.bin saved as: {report.backup_path}")
-            self.code_text_report.append(f"Output SHA-256: {report.output_sha256}")
+                self.code_text_report.append(t("Previous mod code.bin saved as: {0}", report.backup_path))
+            self.code_text_report.append(t("Output SHA-256: {0}", report.output_sha256))
         if report.issues:
-            self.code_text_report.append("\nValidation report:")
+            self.code_text_report.append(t("\nValidation report:"))
             for issue in report.issues:
                 location = f"0x{issue.offset:08X}" if issue.offset is not None else "row"
-                self.code_text_report.append(f"[{issue.severity}] {location}: {issue.message}")
+                self.code_text_report.append(f"[{t(issue.severity)}] {location}: {issue.message}")
 
         if report.has_errors:
             QMessageBox.warning(
                 self,
-                "Executable text not written",
-                "One or more translations exceed their fixed code.bin slots or failed validation. "
-                "Review the report, shorten them and import again.",
+                t("Executable text not written"),
+                t("One or more translations exceed their fixed code.bin slots or failed validation. "
+                "Review the report, shorten them and import again."),
             )
             return
 
         if self.patch_font_on_code_import.isChecked():
             try:
                 patch_result = apply_common_patch(self.config.romfs_dir, self.config.mod_romfs_dir)
-                self.code_text_report.append("Font patch: " + patch_result.summary())
+                self.code_text_report.append(t("Font patch: ") + patch_result.summary())
             except PatchError as exc:
-                self.code_text_report.append("Font patch error: " + str(exc))
+                self.code_text_report.append(t("Font patch error: ") + str(exc))
                 QMessageBox.warning(
                     self,
-                    "Executable text imported; font patch failed",
+                    t("Executable text imported; font patch failed"),
                     str(exc),
                 )
                 return
 
         QMessageBox.information(
             self,
-            "Executable text import complete",
-            "The translated code.bin was rebuilt from the original and written to the mod ExeFS folder.",
+            t("Executable text import complete"),
+            t("The translated code.bin was rebuilt from the original and written to the mod ExeFS folder."),
         )
 
     def _code_import_finished(self) -> None:
@@ -732,18 +778,18 @@ class MainWindow(QMainWindow):
         tab = QWidget()
         layout = QVBoxLayout(tab)
         toolbar = QHBoxLayout()
-        self.scan_media_button = QPushButton("Scan RomFS media")
-        self.export_media_button = QPushButton("Export selected PNG(s)")
+        self.scan_media_button = QPushButton(t("Scan RomFS media"))
+        self.export_media_button = QPushButton(t("Export selected PNG(s)"))
         self.export_media_button.setToolTip(
-            "Ctrl/Shift-click several images, or select an archive/folder node to export everything under it."
+            t("Ctrl/Shift-click several images, or select an archive/folder node to export everything under it.")
         )
-        self.export_all_media_button = QPushButton("Export all PNGs")
-        self.import_media_button = QPushButton("Import PNG into mod")
-        self.import_media_folder_button = QPushButton("Import PNG folder into mod")
+        self.export_all_media_button = QPushButton(t("Export all PNGs"))
+        self.import_media_button = QPushButton(t("Import PNG into mod"))
+        self.import_media_folder_button = QPushButton(t("Import PNG folder into mod"))
         self.import_media_folder_button.setToolTip(
-            "Import every edited PNG of a folder: exported structure or loose PNGs named like the "
+            t("Import every edited PNG of a folder: exported structure or loose PNGs named like the "
             "resource (dialog.png, timg__dialog.png). Untouched PNGs are skipped and earlier edits "
-            "in the mod are kept."
+            "in the mod are kept.")
         )
         toolbar.addWidget(self.scan_media_button)
         toolbar.addWidget(self.export_media_button)
@@ -754,39 +800,39 @@ class MainWindow(QMainWindow):
         layout.addLayout(toolbar)
 
         video_toolbar = QHBoxLayout()
-        self.export_video_edit_button = QPushButton("Export video for editing (MP4)")
+        self.export_video_edit_button = QPushButton(t("Export video for editing (MP4)"))
         self.export_video_edit_button.setToolTip(
-            "Select a .usm video (e.g. ID_OP.usm) and export an MP4 you can edit in any video editor."
+            t("Select a .usm video (e.g. ID_OP.usm) and export an MP4 you can edit in any video editor.")
         )
-        self.import_video_button = QPushButton("Import edited video into mod (USM)")
+        self.import_video_button = QPushButton(t("Import edited video into mod (USM)"))
         self.import_video_button.setToolTip(
-            "Re-encode an edited MP4 to the original Sofdec format (MPEG-1 + ADX) and write the USM "
-            "to the mod folder. The original audio is kept by default."
+            t("Re-encode an edited MP4 to the original Sofdec format (MPEG-1 + ADX) and write the USM "
+            "to the mod folder. The original audio is kept by default.")
         )
-        video_toolbar.addWidget(QLabel("Video:"))
+        video_toolbar.addWidget(QLabel(t("Video:")))
         video_toolbar.addWidget(self.export_video_edit_button)
         video_toolbar.addWidget(self.import_video_button)
         video_toolbar.addStretch(1)
         layout.addLayout(video_toolbar)
 
         media_info = QLabel(
-            "Scans BCLIM images in Layout ARC files, embedded CGFX/BCMDL textures in Model, "
+            t("Scans BCLIM images in Layout ARC files, embedded CGFX/BCMDL textures in Model, "
             "and game videos. Layout images keep their existing import support; model textures "
-            "are preview/export only."
+            "are preview/export only.")
         )
         media_info.setWordWrap(True)
         layout.addWidget(media_info)
 
         splitter = QSplitter()
         self.media_tree = QTreeWidget()
-        self.media_tree.setHeaderLabels(["Resource", "Dimensions / format", "Import"])
+        self.media_tree.setHeaderLabels([t("Resource"), t("Dimensions / format"), t("Import")])
         self.media_tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.media_tree.setColumnWidth(0, 520)
         splitter.addWidget(self.media_tree)
 
         preview_container = QWidget()
         preview_layout = QVBoxLayout(preview_container)
-        self.media_meta = QLabel("Select an image or video.")
+        self.media_meta = QLabel(t("Select an image or video."))
         self.media_meta.setWordWrap(True)
         preview_layout.addWidget(self.media_meta)
         self.image_preview = QLabel()
@@ -803,8 +849,8 @@ class MainWindow(QMainWindow):
         self.media_player.setAudioOutput(self.audio_output)
         self.media_player.setVideoOutput(self.video_widget)
         video_controls = QHBoxLayout()
-        self.play_video_button = QPushButton("Play / pause video")
-        self.stop_video_button = QPushButton("Stop")
+        self.play_video_button = QPushButton(t("Play / pause video"))
+        self.stop_video_button = QPushButton(t("Stop"))
         video_controls.addWidget(self.play_video_button)
         video_controls.addWidget(self.stop_video_button)
         video_controls.addStretch(1)
@@ -829,7 +875,7 @@ class MainWindow(QMainWindow):
         self.import_video_button.clicked.connect(self.import_edited_video)
         self.play_video_button.clicked.connect(self.toggle_video)
         self.stop_video_button.clicked.connect(self.media_player.stop)
-        self.tabs.addTab(tab, "Images / Video")
+        self.tabs.addTab(tab, t("Images / Video"))
 
     def scan_media(self) -> None:
         if not self._validate_ready():
@@ -843,7 +889,7 @@ class MainWindow(QMainWindow):
             return images, videos, warnings
 
         worker = Worker(operation)
-        worker.signals.error.connect(lambda error: QMessageBox.critical(self, "Media scan failed", error))
+        worker.signals.error.connect(lambda error: QMessageBox.critical(self, t("Media scan failed"), error))
         worker.signals.result.connect(self._media_scanned)
         worker.signals.finished.connect(lambda: self.scan_media_button.setEnabled(True))
         self.thread_pool.start(worker)
@@ -854,16 +900,16 @@ class MainWindow(QMainWindow):
         layout_assets = [asset for asset in self.image_assets if asset.source_kind == "layout"]
         model_assets = [asset for asset in self.image_assets if asset.source_kind == "model"]
 
-        images_root = QTreeWidgetItem([f"Images ({len(self.image_assets)})", "", ""])
+        images_root = QTreeWidgetItem([t("Images ({0})", len(self.image_assets)), "", ""])
         images_root.setExpanded(True)
-        layout_root = QTreeWidgetItem([f"Layout ARC images ({len(layout_assets)})", "", ""])
+        layout_root = QTreeWidgetItem([t("Layout ARC images ({0})", len(layout_assets)), "", ""])
         layout_root.setExpanded(True)
-        model_root = QTreeWidgetItem([f"Model / CGFX textures ({len(model_assets)})", "", ""])
+        model_root = QTreeWidgetItem([t("Model / CGFX textures ({0})", len(model_assets)), "", ""])
         model_root.setExpanded(True)
         images_root.addChild(layout_root)
         images_root.addChild(model_root)
 
-        videos_root = QTreeWidgetItem([f"Videos ({len(self.video_assets)})", "", ""])
+        videos_root = QTreeWidgetItem([t("Videos ({0})", len(self.video_assets)), "", ""])
         videos_root.setExpanded(True)
         self.media_tree.addTopLevelItem(images_root)
         self.media_tree.addTopLevelItem(videos_root)
@@ -888,24 +934,23 @@ class MainWindow(QMainWindow):
             parent.addChild(item)
 
         for index, asset in enumerate(self.video_assets):
-            item = QTreeWidgetItem([asset.relative_path, asset.path.suffix.upper(), "No"])
+            item = QTreeWidgetItem([asset.relative_path, asset.path.suffix.upper(), t("No")])
             item.setData(0, Qt.UserRole, ("video", index))
             videos_root.addChild(item)
 
         self.media_status.append(
-            f"Found {len(layout_assets):,} Layout images, {len(model_assets):,} embedded model textures "
-            f"and {len(self.video_assets):,} videos."
+            t("Found {0:,} Layout images, {1:,} embedded model textures and {2:,} videos.", len(layout_assets), len(model_assets), len(self.video_assets))
         )
         if model_assets:
             formats: dict[str, int] = {}
             for asset in model_assets:
                 formats[asset.info.format_name] = formats.get(asset.info.format_name, 0) + 1
             self.media_status.append(
-                "Model texture formats: "
+                t("Model texture formats: ")
                 + ", ".join(f"{name}: {count:,}" for name, count in sorted(formats.items()))
             )
         for warning in warnings:
-            self.media_status.append("Warning: " + warning)
+            self.media_status.append(t("Warning: ") + warning)
 
     def _current_asset(self):
         item = self.media_tree.currentItem()
@@ -944,8 +989,7 @@ class MainWindow(QMainWindow):
                         f"\nMipmaps: {mipmaps} | Import: preview/export only"
                     )
                 self.media_meta.setText(
-                    f"{asset.display_name}\n{asset.info.width}×{asset.info.height}, "
-                    f"{asset.info.format_name}, packed {asset.info.data_size:,} bytes" + extra
+                    t("{0}\n{1}×{2}, {3}, packed {4:,} bytes", asset.display_name, asset.info.width, asset.info.height, asset.info.format_name, asset.info.data_size) + extra
                 )
             except Exception as exc:  # noqa: BLE001
                 self.image_preview.setText(str(exc))
@@ -953,7 +997,7 @@ class MainWindow(QMainWindow):
         else:
             self.image_preview.hide()
             self.video_widget.show()
-            self.media_meta.setText(asset.display_name + "\nPreparing a temporary preview…")
+            self.media_meta.setText(asset.display_name + t("\nPreparing a temporary preview…"))
             self.prepare_video(asset)
 
     def _modded_video_path(self, asset: VideoAsset) -> Path | None:
@@ -968,7 +1012,7 @@ class MainWindow(QMainWindow):
         name = video_preview_name(asset)
         if source != asset.path:
             name = name.replace("_preview.mp4", "_mod_preview.mp4")
-            self.media_meta.setText(self.media_meta.text() + "\nShowing the mod-folder version.")
+            self.media_meta.setText(self.media_meta.text() + t("\nShowing the mod-folder version."))
         destination = self.media_cache_dir / name
         # Only the most recently selected video may start playing.
         self._pending_video_preview = destination
@@ -987,7 +1031,7 @@ class MainWindow(QMainWindow):
     def _selected_usm(self) -> VideoAsset | None:
         kind, asset = self._current_asset()
         if kind != "video" or asset.path.suffix.lower() != ".usm":
-            QMessageBox.information(self, "Select a USM video", "Select a .usm video (e.g. ID_OP.usm) in the tree.")
+            QMessageBox.information(self, t("Select a USM video"), t("Select a .usm video (e.g. ID_OP.usm) in the tree."))
             return None
         return asset
 
@@ -996,15 +1040,15 @@ class MainWindow(QMainWindow):
         if asset is None:
             return
         selected, _ = QFileDialog.getSaveFileName(
-            self, "Export video for editing", f"{asset.path.stem}_edit.mp4", "MP4 video (*.mp4)"
+            self, t("Export video for editing"), t("{0}_edit.mp4", asset.path.stem), t("MP4 video (*.mp4)")
         )
         if not selected:
             return
         self.export_video_edit_button.setEnabled(False)
         worker = Worker(export_usm_for_editing, asset.path, Path(selected))
         worker.signals.progress.connect(self.media_status.append)
-        worker.signals.error.connect(lambda error: QMessageBox.critical(self, "Video export failed", error))
-        worker.signals.result.connect(lambda path: self.media_status.append(f"Editing copy written: {path}"))
+        worker.signals.error.connect(lambda error: QMessageBox.critical(self, t("Video export failed"), error))
+        worker.signals.result.connect(lambda path: self.media_status.append(t("Editing copy written: {0}", path)))
         worker.signals.finished.connect(lambda: self.export_video_edit_button.setEnabled(True))
         self.thread_pool.start(worker)
 
@@ -1013,31 +1057,31 @@ class MainWindow(QMainWindow):
         if asset is None or not self._validate_ready(require_mod=True):
             return
         selected, _ = QFileDialog.getOpenFileName(
-            self, "Edited video", "", "Video files (*.mp4 *.mov *.mkv *.avi *.m4v *.webm);;All files (*)"
+            self, t("Edited video"), "", t("Video files (*.mp4 *.mov *.mkv *.avi *.m4v *.webm);;All files (*)")
         )
         if not selected:
             return
 
         dialog = QDialog(self)
-        dialog.setWindowTitle(f"Import into {asset.path.name}")
+        dialog.setWindowTitle(t("Import into {0}", asset.path.name))
         form = QFormLayout(dialog)
-        replace_audio = QCheckBox("Use the edited file's audio (re-encode to ADX)")
+        replace_audio = QCheckBox(t("Use the edited file's audio (re-encode to ADX)"))
         replace_audio.setToolTip(
-            "Off: the original ADX audio is reused byte for byte and the video keeps the original "
-            "frame count, so sync cannot drift. Turn on only if you changed the song."
+            t("Off: the original ADX audio is reused byte for byte and the video keeps the original "
+            "frame count, so sync cannot drift. Turn on only if you changed the song.")
         )
         bitrate = QSpinBox()
         bitrate.setRange(500, 3000)
         bitrate.setSingleStep(100)
-        bitrate.setSuffix(" kbps")
+        bitrate.setSuffix(t(" kbps"))
         bitrate.setValue(DEFAULT_BITRATE_KBPS)
-        bitrate.setToolTip("Average MPEG-1 bitrate. The original averages ~970 kbps.")
+        bitrate.setToolTip(t("Average MPEG-1 bitrate. The original averages ~970 kbps."))
         form.addRow(QLabel(
-            "The video is scaled to the original size and frame rate, encoded as Sofdec MPEG-1\n"
-            "(11-bit DC, original keyframes) and written to the mod folder."
+            t("The video is scaled to the original size and frame rate, encoded as Sofdec MPEG-1\n"
+            "(11-bit DC, original keyframes) and written to the mod folder.")
         ))
-        form.addRow("Audio", replace_audio)
-        form.addRow("Video bitrate", bitrate)
+        form.addRow(t("Audio"), replace_audio)
+        form.addRow(t("Video bitrate"), bitrate)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
@@ -1047,7 +1091,7 @@ class MainWindow(QMainWindow):
 
         destination = self.config.mod_romfs_dir / asset.relative_path
         self.import_video_button.setEnabled(False)
-        self.import_video_button.setText("Encoding video…")
+        self.import_video_button.setText(t("Encoding video…"))
         worker = Worker(
             import_video_to_usm,
             asset.path,
@@ -1057,14 +1101,14 @@ class MainWindow(QMainWindow):
             bitrate.value(),
         )
         worker.signals.progress.connect(self.media_status.append)
-        worker.signals.error.connect(lambda error: QMessageBox.critical(self, "Video import failed", error))
+        worker.signals.error.connect(lambda error: QMessageBox.critical(self, t("Video import failed"), error))
         worker.signals.result.connect(self._edited_video_imported)
         worker.signals.finished.connect(self._edited_video_import_finished)
         self.thread_pool.start(worker)
 
     def _edited_video_import_finished(self) -> None:
         self.import_video_button.setEnabled(True)
-        self.import_video_button.setText("Import edited video into mod (USM)")
+        self.import_video_button.setText(t("Import edited video into mod (USM)"))
 
     def _edited_video_imported(self, result) -> None:
         text = (
@@ -1074,11 +1118,11 @@ class MainWindow(QMainWindow):
         )
         self.media_status.append(text)
         for warning in result.warnings:
-            self.media_status.append("Warning: " + warning)
+            self.media_status.append(t("Warning: ") + warning)
         if result.warnings:
-            QMessageBox.warning(self, "Video imported with warnings", text + "\n\n" + "\n".join(result.warnings))
+            QMessageBox.warning(self, t("Video imported with warnings"), text + "\n\n" + "\n".join(result.warnings))
         else:
-            QMessageBox.information(self, "Video imported", text + "\n\nTest it in Azahar.")
+            QMessageBox.information(self, t("Video imported"), text + t("\n\nTest it in Azahar."))
         self.preview_current_media()
 
     def _video_preview_failed(self, asset: VideoAsset, destination: Path, error: str) -> None:
@@ -1092,7 +1136,7 @@ class MainWindow(QMainWindow):
 
     def _play_preview(self, path: Path) -> None:
         self.media_player.setSource(QUrl.fromLocalFile(str(path)))
-        self.media_meta.setText(f"Preview: {path.name}")
+        self.media_meta.setText(t("Preview: {0}", path.name))
         self.media_player.play()
 
     def toggle_video(self) -> None:
@@ -1124,7 +1168,7 @@ class MainWindow(QMainWindow):
     def export_selected_image(self) -> None:
         assets = self._selected_image_assets()
         if not assets:
-            QMessageBox.information(self, "Select images", "Select one or more images (or an archive node) in the tree.")
+            QMessageBox.information(self, t("Select images"), t("Select one or more images (or an archive node) in the tree."))
             return
         selected_items = self.media_tree.selectedItems()
         single_leaf = (
@@ -1135,19 +1179,19 @@ class MainWindow(QMainWindow):
         if single_leaf:
             asset = assets[0]
             selected, _ = QFileDialog.getSaveFileName(
-                self, "Export PNG", single_export_name(asset), "PNG image (*.png)"
+                self, t("Export PNG"), single_export_name(asset), t("PNG image (*.png)")
             )
             if not selected:
                 return
             try:
                 export_asset(asset, Path(selected))
             except Exception as exc:  # noqa: BLE001
-                QMessageBox.critical(self, "Export failed", str(exc))
+                QMessageBox.critical(self, t("Export failed"), str(exc))
                 return
-            self.statusBar().showMessage(f"Exported {selected}", 5000)
+            self.statusBar().showMessage(t("Exported {0}", selected), 5000)
             return
 
-        selected = QFileDialog.getExistingDirectory(self, f"Export {len(assets):,} selected PNGs")
+        selected = QFileDialog.getExistingDirectory(self, t("Export {0:,} selected PNGs", len(assets)))
         if not selected:
             return
         self._start_png_export(assets, Path(selected))
@@ -1157,7 +1201,7 @@ class MainWindow(QMainWindow):
         self.export_all_media_button.setEnabled(False)
         worker = Worker(export_assets, list(assets), destination)
         worker.signals.progress.connect(self.media_status.append)
-        worker.signals.error.connect(lambda error: QMessageBox.critical(self, "Export failed", error))
+        worker.signals.error.connect(lambda error: QMessageBox.critical(self, t("Export failed"), error))
         worker.signals.result.connect(self._all_images_exported)
         worker.signals.finished.connect(lambda: self.export_media_button.setEnabled(True))
         worker.signals.finished.connect(lambda: self.export_all_media_button.setEnabled(True))
@@ -1165,18 +1209,18 @@ class MainWindow(QMainWindow):
 
     def export_all_images(self) -> None:
         if not self.image_assets:
-            QMessageBox.information(self, "Nothing scanned", "Scan RomFS media first.")
+            QMessageBox.information(self, t("Nothing scanned"), t("Scan RomFS media first."))
             return
-        selected = QFileDialog.getExistingDirectory(self, "Export all PNGs")
+        selected = QFileDialog.getExistingDirectory(self, t("Export all PNGs"))
         if not selected:
             return
         self._start_png_export(self.image_assets, Path(selected))
 
     def _all_images_exported(self, result) -> None:
         count, errors = result
-        self.media_status.append(f"Exported {count:,} PNG images.")
+        self.media_status.append(t("Exported {0:,} PNG images.", count))
         for error in errors:
-            self.media_status.append("Error: " + error)
+            self.media_status.append(t("Error: ") + error)
 
     def import_image_folder(self) -> None:
         if self._folder_import_worker is not None:
@@ -1184,23 +1228,22 @@ class MainWindow(QMainWindow):
         if not self._validate_ready(require_mod=True):
             return
         if not self.image_assets:
-            QMessageBox.information(self, "Nothing scanned", "Scan RomFS media first.")
+            QMessageBox.information(self, t("Nothing scanned"), t("Scan RomFS media first."))
             return
         selected = QFileDialog.getExistingDirectory(
-            self, "Import PNG folder (exported structure or loose PNGs)"
+            self, t("Import PNG folder (exported structure or loose PNGs)")
         )
         if not selected:
             return
         try:
             plan = plan_png_folder(list(self.image_assets), Path(selected))
         except OSError as exc:
-            QMessageBox.critical(self, "Folder import failed", str(exc))
+            QMessageBox.critical(self, t("Folder import failed"), str(exc))
             return
         if plan.ambiguous and not self._resolve_ambiguous_pngs(plan):
             return
         self.media_status.append(
-            f"Folder scan: {len(plan.matches):,} PNGs to check, {plan.unchanged:,} untouched, "
-            f"{len(plan.unmatched):,} unmatched."
+            t("Folder scan: {0:,} PNGs to check, {1:,} untouched, {2:,} unmatched.", len(plan.matches), plan.unchanged, len(plan.unmatched))
         )
         self._start_folder_worker(
             self._folder_colours_detected, detect_colour_orders, plan, self.config.romfs_dir
@@ -1210,12 +1253,12 @@ class MainWindow(QMainWindow):
         """Ask where each PNG goes when several resources share its name."""
 
         dialog = QDialog(self)
-        dialog.setWindowTitle("Several resources share these names")
+        dialog.setWindowTitle(t("Several resources share these names"))
         layout = QVBoxLayout(dialog)
         layout.addWidget(
             QLabel(
-                "These PNGs match more than one resource. Choose where each one goes, or Skip it.\n"
-                "Tip: putting a PNG inside a folder named after its archive (e.g. common/) avoids this."
+                t("These PNGs match more than one resource. Choose where each one goes, or Skip it.\n"
+                "Tip: putting a PNG inside a folder named after its archive (e.g. common/) avoids this.")
             )
         )
         host = QWidget()
@@ -1228,7 +1271,7 @@ class MainWindow(QMainWindow):
             except OSError:
                 png_size = None
             combo = QComboBox()
-            combo.addItem("Skip", None)
+            combo.addItem(t("Skip"), None)
             same_size = []
             for asset in candidates:
                 combo.addItem(
@@ -1260,7 +1303,7 @@ class MainWindow(QMainWindow):
         worker = Worker(function, *args)
         self._folder_import_worker = worker
         self.import_media_folder_button.setEnabled(False)
-        self.import_media_folder_button.setText("Importing folder…")
+        self.import_media_folder_button.setText(t("Importing folder…"))
         worker.signals.progress.connect(self.media_status.append)
         worker.signals.error.connect(self._image_folder_import_failed)
         worker.signals.result.connect(on_result)
@@ -1275,15 +1318,12 @@ class MainWindow(QMainWindow):
                 names += f"\n…and {len(undecided) - 15:,} more"
             box = QMessageBox(self)
             box.setIcon(QMessageBox.Question)
-            box.setWindowTitle("Which version exported these PNGs?")
+            box.setWindowTitle(t("Which version exported these PNGs?"))
             box.setText(
-                "The colour order of these PNGs could not be detected automatically:\n\n"
-                f"{names}\n\n"
-                "Version 1.0 exported RGBA5551, RGBA4, LA4, LA8 and HILO8 with a different channel "
-                "order. Choose where these files came from."
+                t("The colour order of these PNGs could not be detected automatically:\n\n{0}\n\nVersion 1.0 exported RGBA5551, RGBA4, LA4, LA8 and HILO8 with a different channel order. Choose where these files came from.", names)
             )
-            legacy_button = box.addButton("Exported with v1.0", QMessageBox.AcceptRole)
-            current_button = box.addButton("Exported with v1.1 or later", QMessageBox.AcceptRole)
+            legacy_button = box.addButton(t("Exported with v1.0"), QMessageBox.AcceptRole)
+            current_button = box.addButton(t("Exported with v1.1 or later"), QMessageBox.AcceptRole)
             box.addButton(QMessageBox.Cancel)
             box.exec()
             clicked = box.clickedButton()
@@ -1303,26 +1343,25 @@ class MainWindow(QMainWindow):
 
     def _image_folder_import_finished(self) -> None:
         self.import_media_folder_button.setEnabled(True)
-        self.import_media_folder_button.setText("Import PNG folder into mod")
+        self.import_media_folder_button.setText(t("Import PNG folder into mod"))
         self._folder_import_worker = None
 
     def _image_folder_import_failed(self, error: str) -> None:
         self._image_folder_import_finished()
-        QMessageBox.critical(self, "Folder import failed", error)
+        QMessageBox.critical(self, t("Folder import failed"), error)
 
     def _image_folder_imported(self, report) -> None:
         self._image_folder_import_finished()
         self.media_status.append(
-            f"Folder import: {len(report.imported):,} images imported, "
-            f"{report.unchanged:,} unchanged, {len(report.written_archives):,} archives written."
+            t("Folder import: {0:,} images imported, {1:,} unchanged, {2:,} archives written.", len(report.imported), report.unchanged, len(report.written_archives))
         )
         v10 = set(report.imported_v10)
         for name in report.imported:
-            self.media_status.append("Imported: " + name + (" (v1.0 colour order)" if name in v10 else ""))
+            self.media_status.append(t("Imported: ") + name + (t(" (v1.0 colour order)") if name in v10 else ""))
         for archive in report.written_archives:
-            self.media_status.append("Updated mod archive: " + archive)
+            self.media_status.append(t("Updated mod archive: ") + archive)
         for error in report.errors:
-            self.media_status.append("Error: " + error)
+            self.media_status.append(t("Error: ") + error)
         sections = (
             ("Read-only, not imported: ", report.skipped_read_only),
             ("Skipped (name matches several resources): ", report.skipped_ambiguous),
@@ -1332,7 +1371,7 @@ class MainWindow(QMainWindow):
             for name in items[:50]:
                 self.media_status.append(prefix + name)
             if len(items) > 50:
-                self.media_status.append(f"…and {len(items) - 50:,} more.")
+                self.media_status.append(t("…and {0:,} more.", len(items) - 50))
 
         summary = (
             f"Imported {len(report.imported):,} images into {len(report.written_archives):,} archives.\n"
@@ -1349,9 +1388,9 @@ class MainWindow(QMainWindow):
                 f"\nErrors: {notes[0]:,} | Read-only: {notes[1]:,} | Skipped: {notes[2]:,} | "
                 f"Unmatched: {notes[3]:,}\n\nSee the log below for details."
             )
-            QMessageBox.warning(self, "Folder import finished with notes", summary)
+            QMessageBox.warning(self, t("Folder import finished with notes"), summary)
         else:
-            QMessageBox.information(self, "Folder import complete", summary)
+            QMessageBox.information(self, t("Folder import complete"), summary)
         self.preview_current_media()
 
     def import_selected_image(self) -> None:
@@ -1359,20 +1398,20 @@ class MainWindow(QMainWindow):
             return
         kind, asset = self._current_asset()
         if kind != "image":
-            QMessageBox.information(self, "Select an image", "Select an image in the tree.")
+            QMessageBox.information(self, t("Select an image"), t("Select an image in the tree."))
             return
         if asset.source_kind == "model":
             QMessageBox.warning(
                 self,
-                "Model texture is read-only",
-                "CGFX/BCMDL textures can be previewed and exported, but model texture import "
-                "is not enabled yet.",
+                t("Model texture is read-only"),
+                t("CGFX/BCMDL textures can be previewed and exported, but model texture import "
+                "is not enabled yet."),
             )
             return
         if not asset.info.importable:
-            QMessageBox.warning(self, "Read-only format", f"Import is not supported for {asset.info.format_name} yet.")
+            QMessageBox.warning(self, t("Read-only format"), t("Import is not supported for {0} yet.", asset.info.format_name))
             return
-        selected, _ = QFileDialog.getOpenFileName(self, "Import replacement PNG", str(Path.home()), "PNG image (*.png)")
+        selected, _ = QFileDialog.getOpenFileName(self, t("Import replacement PNG"), str(Path.home()), t("PNG image (*.png)"))
         if not selected:
             return
         try:
@@ -1383,9 +1422,9 @@ class MainWindow(QMainWindow):
                 self.config.mod_romfs_dir,
             )
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, "Import failed", str(exc))
+            QMessageBox.critical(self, t("Import failed"), str(exc))
             return
-        self.media_status.append(f"Updated mod archive: {destination}")
+        self.media_status.append(t("Updated mod archive: {0}", destination))
         self.preview_current_media()
 
     # ------------------------------------------------------------------ Audio
@@ -1394,23 +1433,23 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(tab)
 
         info = QLabel(
-            "Browse the CRI cue sheets (music, voices and sound effects), loose audio, "
+            t("Browse the CRI cue sheets (music, voices and sound effects), loose audio, "
             "the opening audio track and directly embedded Nintendo CWAV/CSTM streams. "
             "BCWAV PCM/DSP audio is decoded natively; other formats use FFmpeg when supported. "
-            "Exports never modify the RomFS."
+            "Exports never modify the RomFS.")
         )
         info.setWordWrap(True)
         layout.addWidget(info)
 
         toolbar = QHBoxLayout()
-        self.scan_audio_button = QPushButton("Scan all game audio")
+        self.scan_audio_button = QPushButton(t("Scan all game audio"))
         self.audio_search = QLineEdit()
-        self.audio_search.setPlaceholderText("Filter by cue name, sheet, ID or category…")
-        self.export_audio_original_button = QPushButton("Export selected originals")
-        self.export_audio_wav_button = QPushButton("Export selected as WAV")
-        self.export_all_audio_button = QPushButton("Export all as WAV")
+        self.audio_search.setPlaceholderText(t("Filter by cue name, sheet, ID or category…"))
+        self.export_audio_original_button = QPushButton(t("Export selected originals"))
+        self.export_audio_wav_button = QPushButton(t("Export selected as WAV"))
+        self.export_all_audio_button = QPushButton(t("Export all as WAV"))
         toolbar.addWidget(self.scan_audio_button)
-        toolbar.addWidget(QLabel("Search:"))
+        toolbar.addWidget(QLabel(t("Search:")))
         toolbar.addWidget(self.audio_search, 1)
         toolbar.addWidget(self.export_audio_original_button)
         toolbar.addWidget(self.export_audio_wav_button)
@@ -1420,7 +1459,7 @@ class MainWindow(QMainWindow):
         splitter = QSplitter()
         self.audio_tree = QTreeWidget()
         self.audio_tree.setHeaderLabels(
-            ["Cue / resource", "ID", "Duration", "Codec", "Rate / channels", "Stored size"]
+            [t("Cue / resource"), t("ID"), t("Duration"), t("Codec"), t("Rate / channels"), t("Stored size")]
         )
         self.audio_tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.audio_tree.setColumnWidth(0, 430)
@@ -1432,12 +1471,12 @@ class MainWindow(QMainWindow):
 
         preview = QWidget()
         preview_layout = QVBoxLayout(preview)
-        self.audio_meta = QLabel("Scan the RomFS and select an audio cue.")
+        self.audio_meta = QLabel(t("Scan the RomFS and select an audio cue."))
         self.audio_meta.setWordWrap(True)
         self.audio_meta.setTextInteractionFlags(Qt.TextSelectableByMouse)
         preview_layout.addWidget(self.audio_meta)
 
-        self.audio_now_playing = QLabel("Nothing playing.")
+        self.audio_now_playing = QLabel(t("Nothing playing."))
         self.audio_now_playing.setWordWrap(True)
         self.audio_now_playing.setAlignment(Qt.AlignCenter)
         self.audio_now_playing.setMinimumHeight(100)
@@ -1447,15 +1486,15 @@ class MainWindow(QMainWindow):
         preview_layout.addWidget(self.audio_now_playing, 1)
 
         controls = QHBoxLayout()
-        self.play_audio_button = QPushButton("Play / pause")
-        self.stop_audio_button = QPushButton("Stop")
+        self.play_audio_button = QPushButton(t("Play / pause"))
+        self.stop_audio_button = QPushButton(t("Stop"))
         self.audio_volume = QSlider(Qt.Horizontal)
         self.audio_volume.setRange(0, 100)
         self.audio_volume.setValue(80)
         self.audio_volume.setMaximumWidth(220)
         controls.addWidget(self.play_audio_button)
         controls.addWidget(self.stop_audio_button)
-        controls.addWidget(QLabel("Volume:"))
+        controls.addWidget(QLabel(t("Volume:")))
         controls.addWidget(self.audio_volume)
         controls.addStretch(1)
         preview_layout.addLayout(controls)
@@ -1487,7 +1526,7 @@ class MainWindow(QMainWindow):
         self.export_audio_original_button.clicked.connect(self.export_selected_audio_originals)
         self.export_audio_wav_button.clicked.connect(self.export_selected_audio_wavs)
         self.export_all_audio_button.clicked.connect(self.export_all_audio_wavs)
-        self.tabs.addTab(tab, "Audio Browser")
+        self.tabs.addTab(tab, t("Audio Browser"))
 
     def scan_game_audio(self) -> None:
         if not self._validate_ready():
@@ -1498,7 +1537,7 @@ class MainWindow(QMainWindow):
         self.audio_player.stop()
         worker = Worker(scan_audio, self.config.romfs_dir)
         worker.signals.progress.connect(self.audio_status.append)
-        worker.signals.error.connect(lambda error: QMessageBox.critical(self, "Audio scan failed", error))
+        worker.signals.error.connect(lambda error: QMessageBox.critical(self, t("Audio scan failed"), error))
         worker.signals.result.connect(self._audio_scanned)
         worker.signals.finished.connect(lambda: self.scan_audio_button.setEnabled(True))
         self.thread_pool.start(worker)
@@ -1556,7 +1595,7 @@ class MainWindow(QMainWindow):
             count = sum(category.child(i).childCount() for i in range(category.childCount()))
             category.setText(0, f"{category.text(0)} ({count:,})")
 
-        self.audio_status.append(f"Found {len(self.audio_assets):,} playable/exportable audio resources.")
+        self.audio_status.append(t("Found {0:,} playable/exportable audio resources.", len(self.audio_assets)))
         by_category: dict[str, int] = {}
         for asset in self.audio_assets:
             by_category[asset.category] = by_category.get(asset.category, 0) + 1
@@ -1565,9 +1604,9 @@ class MainWindow(QMainWindow):
                 " | ".join(f"{category}: {count:,}" for category, count in sorted(by_category.items()))
             )
         for warning in warnings:
-            self.audio_status.append("Warning: " + warning)
+            self.audio_status.append(t("Warning: ") + warning)
         if not self.audio_assets:
-            QMessageBox.information(self, "No audio found", "No supported audio resources were found in RomFS/sound.")
+            QMessageBox.information(self, t("No audio found"), t("No supported audio resources were found in RomFS/sound."))
 
     @staticmethod
     def _format_duration(seconds: float | None) -> str:
@@ -1641,28 +1680,20 @@ class MainWindow(QMainWindow):
             return
         aliases = ", ".join(asset.aliases) if asset.aliases else "None"
         self.audio_meta.setText(
-            f"Cue: {asset.display_name}\n"
-            f"Category / sheet: {asset.category} / {asset.cue_sheet}\n"
-            f"AWB file ID: {asset.file_id if asset.file_id is not None else 'n/a'} | "
-            f"Cue ID: {asset.cue_id if asset.cue_id is not None else 'n/a'}\n"
-            f"Codec: {asset.codec} | Duration: {self._format_duration(asset.duration_seconds) or 'unknown'}\n"
-            f"Sample rate: {asset.sample_rate or 'unknown'} | Channels: {asset.channels or 'unknown'}\n"
-            f"Stored size: {asset.size:,} bytes\n"
-            f"Source: {asset.relative_source_path}\n"
-            f"Aliases: {aliases}"
+            t("Cue: {0}\nCategory / sheet: {1} / {2}\nAWB file ID: {3} | Cue ID: {4}\nCodec: {5} | Duration: {6}\nSample rate: {7} | Channels: {8}\nStored size: {9:,} bytes\nSource: {10}\nAliases: {11}", asset.display_name, asset.category, asset.cue_sheet, asset.file_id if asset.file_id is not None else 'n/a', asset.cue_id if asset.cue_id is not None else 'n/a', asset.codec, self._format_duration(asset.duration_seconds) or 'unknown', asset.sample_rate or 'unknown', asset.channels or 'unknown', asset.size, asset.relative_source_path, aliases)
         )
 
     def prepare_selected_audio(self) -> None:
         asset = self._current_audio_asset()
         if asset is None:
-            QMessageBox.information(self, "Select audio", "Select an individual audio cue first.")
+            QMessageBox.information(self, t("Select audio"), t("Select an individual audio cue first."))
             return
         self.audio_player.stop()
         self.audio_cache_dir = self.config.work_dir / "cache" / "audio" / asset.cue_sheet
         destination = self.audio_cache_dir / f"{asset.safe_stem}.wav"
         key = (asset.relative_source_path, asset.file_id)
         self._pending_audio_preview_key = key
-        self.audio_now_playing.setText(f"Preparing preview…\n{asset.display_name}")
+        self.audio_now_playing.setText(t("Preparing preview…\n{0}", asset.display_name))
         worker = Worker(create_audio_preview, asset, destination)
         self._audio_preview_worker = worker
         worker.signals.error.connect(lambda error: self._audio_preview_failed(key, error))
@@ -1672,7 +1703,7 @@ class MainWindow(QMainWindow):
 
     def _audio_preview_failed(self, key, error: str) -> None:
         if key == self._pending_audio_preview_key:
-            self.audio_now_playing.setText(f"Preview failed:\n{error}")
+            self.audio_now_playing.setText(t("Preview failed:\n{0}", error))
 
     def _audio_preview_finished(self) -> None:
         self._audio_preview_worker = None
@@ -1682,8 +1713,7 @@ class MainWindow(QMainWindow):
             return
         self.audio_player.setSource(QUrl.fromLocalFile(str(path)))
         self.audio_now_playing.setText(
-            f"Now playing\n{asset.display_name}\n"
-            f"{asset.category} / {asset.cue_sheet}"
+            t("Now playing\n{0}\n{1} / {2}", asset.display_name, asset.category, asset.cue_sheet)
         )
         self.audio_player.play()
 
@@ -1699,51 +1729,51 @@ class MainWindow(QMainWindow):
     def export_selected_audio_originals(self) -> None:
         assets = self._selected_audio_assets()
         if not assets:
-            QMessageBox.information(self, "Select audio", "Select one or more audio cues first.")
+            QMessageBox.information(self, t("Select audio"), t("Select one or more audio cues first."))
             return
         if len(assets) == 1:
             asset = assets[0]
             default = asset.safe_stem + asset.original_suffix
-            selected, _ = QFileDialog.getSaveFileName(self, "Export original audio", default, "All files (*)")
+            selected, _ = QFileDialog.getSaveFileName(self, t("Export original audio"), default, t("All files (*)"))
             if not selected:
                 return
             try:
                 export_audio_original(asset, Path(selected))
             except Exception as exc:  # noqa: BLE001
-                QMessageBox.critical(self, "Audio export failed", str(exc))
+                QMessageBox.critical(self, t("Audio export failed"), str(exc))
                 return
-            self.audio_status.append(f"Exported original: {selected}")
+            self.audio_status.append(t("Exported original: {0}", selected))
             return
-        folder = QFileDialog.getExistingDirectory(self, "Export selected original audio")
+        folder = QFileDialog.getExistingDirectory(self, t("Export selected original audio"))
         if folder:
             self._export_audio_batch(assets, Path(folder), as_wav=False)
 
     def export_selected_audio_wavs(self) -> None:
         assets = self._selected_audio_assets()
         if not assets:
-            QMessageBox.information(self, "Select audio", "Select one or more audio cues first.")
+            QMessageBox.information(self, t("Select audio"), t("Select one or more audio cues first."))
             return
         if len(assets) == 1:
             asset = assets[0]
             selected, _ = QFileDialog.getSaveFileName(
-                self, "Export audio as WAV", asset.safe_stem + ".wav", "WAV audio (*.wav)"
+                self, t("Export audio as WAV"), asset.safe_stem + t(".wav"), t("WAV audio (*.wav)")
             )
             if not selected:
                 return
             worker = Worker(export_audio_wav, asset, Path(selected), self.config.work_dir / "cache" / "audio_export")
-            worker.signals.error.connect(lambda error: QMessageBox.critical(self, "Audio export failed", error))
-            worker.signals.result.connect(lambda path: self.audio_status.append(f"Exported WAV: {path}"))
+            worker.signals.error.connect(lambda error: QMessageBox.critical(self, t("Audio export failed"), error))
+            worker.signals.result.connect(lambda path: self.audio_status.append(t("Exported WAV: {0}", path)))
             self.thread_pool.start(worker)
             return
-        folder = QFileDialog.getExistingDirectory(self, "Export selected audio as WAV")
+        folder = QFileDialog.getExistingDirectory(self, t("Export selected audio as WAV"))
         if folder:
             self._export_audio_batch(assets, Path(folder), as_wav=True)
 
     def export_all_audio_wavs(self) -> None:
         if not self.audio_assets:
-            QMessageBox.information(self, "Nothing scanned", "Scan the game audio first.")
+            QMessageBox.information(self, t("Nothing scanned"), t("Scan the game audio first."))
             return
-        folder = QFileDialog.getExistingDirectory(self, "Export all game audio as WAV")
+        folder = QFileDialog.getExistingDirectory(self, t("Export all game audio as WAV"))
         if folder:
             self._export_audio_batch(self.audio_assets, Path(folder), as_wav=True)
 
@@ -1759,7 +1789,7 @@ class MainWindow(QMainWindow):
             errors: list[str] = []
             for number, asset in enumerate(assets, 1):
                 if callback and (number == 1 or number % 100 == 0 or number == len(assets)):
-                    callback(f"Exporting audio {number:,}/{len(assets):,}: {asset.display_name}")
+                    callback(t("Exporting audio {0:,}/{1:,}: {2}", number, len(assets), asset.display_name))
                 folder = destination / asset.category / asset.cue_sheet
                 try:
                     if as_wav:
@@ -1775,7 +1805,7 @@ class MainWindow(QMainWindow):
 
         worker = Worker(operation)
         worker.signals.progress.connect(self.audio_status.append)
-        worker.signals.error.connect(lambda error: QMessageBox.critical(self, "Audio export failed", error))
+        worker.signals.error.connect(lambda error: QMessageBox.critical(self, t("Audio export failed"), error))
         worker.signals.result.connect(self._audio_batch_exported)
         worker.signals.finished.connect(self._audio_export_finished)
         self.thread_pool.start(worker)
@@ -1787,34 +1817,34 @@ class MainWindow(QMainWindow):
 
     def _audio_batch_exported(self, result) -> None:
         exported, errors, destination = result
-        self.audio_status.append(f"Exported {exported:,} audio files to {destination}")
+        self.audio_status.append(t("Exported {0:,} audio files to {1}", exported, destination))
         for error in errors[:100]:
-            self.audio_status.append("Error: " + error)
+            self.audio_status.append(t("Error: ") + error)
         if len(errors) > 100:
-            self.audio_status.append(f"…and {len(errors) - 100:,} additional errors.")
+            self.audio_status.append(t("…and {0:,} additional errors.", len(errors) - 100))
         if errors:
             QMessageBox.warning(
                 self,
-                "Audio export completed with errors",
-                f"Exported {exported:,} files; {len(errors):,} failed. Review the Audio Browser report.",
+                t("Audio export completed with errors"),
+                t("Exported {0:,} files; {1:,} failed. Review the Audio Browser report.", exported, len(errors)),
             )
         else:
-            QMessageBox.information(self, "Audio export complete", f"Exported {exported:,} audio files.")
+            QMessageBox.information(self, t("Audio export complete"), t("Exported {0:,} audio files.", exported))
 
     # ------------------------------------------------------------------ Output
     def _build_output_tab(self) -> None:
         tab = QWidget()
         layout = QVBoxLayout(tab)
         info = QLabel(
-            "The build output is a LayeredFS-compatible romfs folder. The original .3ds is never modified."
+            t("The build output is a LayeredFS-compatible romfs folder. The original .3ds is never modified.")
         )
         info.setWordWrap(True)
         layout.addWidget(info)
 
         buttons = QHBoxLayout()
-        self.apply_patch_button = QPushButton("Apply Spanish font + long-name patch")
-        self.open_mod_button = QPushButton("Open mod folder")
-        self.open_work_button = QPushButton("Open 3DS_WORK")
+        self.apply_patch_button = QPushButton(t("Apply Spanish font + long-name patch"))
+        self.open_mod_button = QPushButton(t("Open mod folder"))
+        self.open_work_button = QPushButton(t("Open 3DS_WORK"))
         buttons.addWidget(self.apply_patch_button)
         buttons.addWidget(self.open_mod_button)
         buttons.addWidget(self.open_work_button)
@@ -1828,22 +1858,25 @@ class MainWindow(QMainWindow):
         self.apply_patch_button.clicked.connect(self.apply_patch)
         self.open_mod_button.clicked.connect(lambda: self.open_folder(self.config.mod_game_root))
         self.open_work_button.clicked.connect(lambda: self.open_folder(str(self.config.work_dir)))
-        self.tabs.addTab(tab, "Mod output")
+        self.tabs.addTab(tab, t("Mod output"))
 
     def apply_patch(self) -> None:
         if not self._validate_ready(require_mod=True):
             return
         try:
             patch_result = apply_common_patch(self.config.romfs_dir, self.config.mod_romfs_dir)
-        except PatchError as exc:
-            QMessageBox.critical(self, "Patch failed", str(exc))
+            engine_changed = apply_engine_patches_to_mod(self.config.exefs_dir, self.config.mod_exefs_dir)
+        except (PatchError, EnginePatchError) as exc:
+            QMessageBox.critical(self, t("Patch failed"), str(exc))
             return
         self.output_status.append(patch_result.summary())
-        QMessageBox.information(self, "Patch applied", "Spanish glyphs and the expanded name field are ready in the mod folder.")
+        if engine_changed:
+            self.output_status.append(t("Backlog fix for long names applied to exefs/code.bin."))
+        QMessageBox.information(self, t("Patch applied"), t("Spanish glyphs and the expanded name field are ready in the mod folder."))
 
     def open_folder(self, folder: str) -> None:
         if not folder:
-            QMessageBox.warning(self, "Folder missing", "Configure this folder on the Project tab first.")
+            QMessageBox.warning(self, t("Folder missing"), t("Configure this folder on the Project tab first."))
             return
         path = Path(folder)
         path.mkdir(parents=True, exist_ok=True)

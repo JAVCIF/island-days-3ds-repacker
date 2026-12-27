@@ -16,6 +16,8 @@ VLC tables are FFmpeg's ``libavcodec/mpeg12data.c`` / ``mpeg12.c``.
 
 from __future__ import annotations
 
+from ..i18n import t
+
 from typing import Callable
 
 
@@ -100,7 +102,7 @@ class _Vlc:
             peek = peek.ljust(self.width, "0")
         entry = self.table[int(peek, 2)]
         if entry is None:
-            raise Mpeg1Error(f"Invalid VLC at bit {position}.")
+            raise Mpeg1Error(t("Invalid VLC at bit {0}.", position))
         return entry
 
 
@@ -161,7 +163,7 @@ class _SliceConverter:
             else:
                 position += length + 1
             if position > len(bits):
-                raise Mpeg1Error("Block runs past the end of the slice.")
+                raise Mpeg1Error(t("Block runs past the end of the slice."))
 
     def convert(self, bits: str) -> str:
         out: list[str] = []
@@ -182,7 +184,7 @@ class _SliceConverter:
                 elif bits[position + 1] == "1":
                     mb_type, position = MB_INTRA | MB_QUANT, position + 2
                 else:
-                    raise Mpeg1Error(f"Invalid I macroblock type at bit {position}.")
+                    raise Mpeg1Error(t("Invalid I macroblock type at bit {0}.", position))
             else:
                 mb_type, length = (_VLC_P if self.picture_type == 2 else _VLC_B).read(bits, position)
                 position += length
@@ -218,7 +220,7 @@ class _SliceConverter:
                         new_diff = diff << self.dc_shift
                         new_size = size + self.dc_shift if diff else 0
                         if new_size > 11:
-                            raise Mpeg1Error("DC differential too large for 11-bit precision.")
+                            raise Mpeg1Error(t("DC differential too large for 11-bit precision."))
                         out.append(bits[copied:dc_start])
                         out.append(_dc_bits(new_size, new_diff, chroma))
                         copied = position
@@ -228,7 +230,7 @@ class _SliceConverter:
                     position = self._ac(bits, position, True)
 
             if position > len(bits):
-                raise Mpeg1Error("Macroblock runs past the end of the slice.")
+                raise Mpeg1Error(t("Macroblock runs past the end of the slice."))
             if bits.find("1", position) < 0:
                 out.append(bits[copied:position])
                 return "".join(out)
@@ -270,7 +272,7 @@ def convert_dc_precision(
         starts.append(index)
         search = index + 3
     if not starts:
-        raise Mpeg1Error("No MPEG start codes found.")
+        raise Mpeg1Error(t("No MPEG start codes found."))
     output.extend(stream[: starts[0]])
     total = len(starts)
     for number, start in enumerate(starts):
@@ -281,7 +283,7 @@ def convert_dc_precision(
             picture = _picture_info(stream[start + 4 : start + 12])
             pictures += 1
             if callback and pictures % 300 == 0:
-                callback(f"Converting DC precision: picture {pictures:,}")
+                callback(t("Converting DC precision: picture {0:,}", pictures))
             output.extend(unit)
         elif 0x01 <= code <= 0xAF:
             payload = unit[4:]

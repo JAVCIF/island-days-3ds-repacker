@@ -3,7 +3,7 @@
 [English](README.md) · [Español](README.es.md)
 
 **A Windows desktop tool for translating the Nintendo 3DS game *Island Days* (アイランドデイズ).**
-Built with Python and PySide6. Current version: **1.10**.
+Built with Python and PySide6. Current version: **1.2**.
 
 It takes your own decrypted dump of the game, lets you translate its scripts, menus, executable
 text, images and opening movie through Excel and PNG files, and writes everything as a LayeredFS
@@ -19,6 +19,10 @@ The source dump is never modified.
 ---
 
 ## Features
+
+### Interface
+- English and Spanish. The language follows the system automatically and can be changed in the
+  **Language** menu (the program restarts and reopens the current project).
 
 ### Project
 - Pick the `.3ds` dump, a working folder (`3DS_WORK`) and the game's mod folder (Azahar's
@@ -85,10 +89,15 @@ The source dump is never modified.
 - Preview, export in the original format, or convert to WAV (one, a selection or everything),
   including the opening's audio track. Read-only by design.
 
-### Font patch
+### Font patch and engine fixes
 - Applies the Spanish font (proportional glyphs plus the accented letters) and the longer name
   field to `common.arc`. Image edits already made to `common.arc` in the mod are carried over.
-- The patch only applies to the tested game build (checked by SHA-256).
+- Fixes the game's backlog for long speaker names: the backlog copies each name into a 12-byte
+  stack buffer, so a name such as `Ｍａｋｏｔｏ` overwrote saved registers. The function's stack frame
+  is enlarged in `code.bin` (three instructions, checked before patching). It is applied with the
+  font patch and on every executable-text import.
+- The patches only apply to the tested game build (checked by SHA-256 or by the original
+  instructions).
 
 ---
 

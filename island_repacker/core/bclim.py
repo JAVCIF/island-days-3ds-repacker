@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..i18n import t
+
 from dataclasses import dataclass
 from io import BytesIO
 import struct
@@ -54,13 +56,13 @@ class BclimInfo:
 
 def _next_power_of_two(value: int) -> int:
     if value <= 0:
-        raise BclimError("Invalid image dimension.")
+        raise BclimError(t("Invalid image dimension."))
     return 1 << (value - 1).bit_length()
 
 
 def parse_info(blob: bytes) -> BclimInfo:
     if len(blob) < 0x28 or blob[-0x28:-0x24] != b"CLIM":
-        raise BclimError("The selected resource is not a valid BCLIM file.")
+        raise BclimError(t("The selected resource is not a valid BCLIM file."))
 
     width, height = struct.unpack_from("<HH", blob, len(blob) - 0x0C)
     format_id = struct.unpack_from("<I", blob, len(blob) - 0x08)[0]
@@ -69,7 +71,7 @@ def parse_info(blob: bytes) -> BclimInfo:
     padded_width = max(8, _next_power_of_two(width))
     padded_height = max(8, _next_power_of_two(height))
     if data_size > len(blob) - 0x28:
-        raise BclimError("The BCLIM data size exceeds the available resource.")
+        raise BclimError(t("The BCLIM data size exceeds the available resource."))
 
     return BclimInfo(
         width=width,
@@ -84,14 +86,14 @@ def parse_info(blob: bytes) -> BclimInfo:
 def _pica_format(format_id: int) -> str:
     name = FORMAT_NAMES.get(format_id)
     if name is None:
-        raise BclimError(f"Unsupported BCLIM format: {format_id}")
+        raise BclimError(t("Unsupported BCLIM format: {0}", format_id))
     return name
 
 
 def _decode_etc_texture(data: bytes, width: int, height: int, with_alpha: bool) -> Image.Image:
     expected = width * height * (1 if with_alpha else 1 / 2)
     if len(data) < int(expected):
-        raise BclimError("The ETC payload is shorter than the padded dimensions require.")
+        raise BclimError(t("The ETC payload is shorter than the padded dimensions require."))
 
     # BCLIM ETC data uses a column-major tile walk with a transposed colour
     # copy. This layout was validated on the game's window1.bclim (ETC1A4) and
@@ -159,7 +161,7 @@ def decode(blob: bytes, include_padding: bool = False, legacy_v10: bool = False)
     fmt = _pica_format(info.format_id)
     required = info.padded_width * info.padded_height * pica.bytes_per_pixel(fmt)
     if required > len(data):
-        raise BclimError("The BCLIM payload is shorter than its padded dimensions require.")
+        raise BclimError(t("The BCLIM payload is shorter than its padded dimensions require."))
 
     output_width = info.padded_width if include_padding else info.width
     output_height = info.padded_height if include_padding else info.height
@@ -176,10 +178,10 @@ def replace_image(blob: bytes, replacement: Image.Image, legacy_v10: bool = Fals
     """Encode *replacement* into *blob*; ``legacy_v10`` reads it in the v1.0 colour order."""
     info = parse_info(blob)
     if not info.importable:
-        raise BclimError(f"{info.format_name} can be previewed only; importing is disabled.")
+        raise BclimError(t("{0} can be previewed only; importing is disabled.", info.format_name))
     if replacement.size != (info.width, info.height):
         raise BclimError(
-            f"The replacement must keep the original size: {info.width} x {info.height}."
+            t("The replacement must keep the original size: {0} x {1}.", info.width, info.height)
         )
 
     fmt = _pica_format(info.format_id)

@@ -15,6 +15,8 @@ streams reproduces it byte for byte (see tests).
 
 from __future__ import annotations
 
+from ..i18n import t
+
 from dataclasses import dataclass, field, replace
 import struct
 from typing import Any
@@ -71,7 +73,7 @@ class UtfTable:
 
     def set(self, row: int, column: str, value: Any) -> None:
         if not any(item.name == column and item.storage == STORAGE_PER_ROW for item in self.columns):
-            raise UsmError(f"{self.name}.{column} is not a per-row column.")
+            raise UsmError(t("{0}.{1} is not a per-row column.", self.name, column))
         self.rows[row][column] = value
 
 
@@ -82,12 +84,12 @@ def _value_size(value_type: int) -> int:
         return 4
     if value_type == TYPE_DATA:
         return 8
-    raise UsmError(f"Unsupported @UTF value type {value_type:#x}.")
+    raise UsmError(t("Unsupported @UTF value type {0:#x}.", value_type))
 
 
 def read_utf(payload: bytes) -> UtfTable:
     if payload[:4] != b"@UTF":
-        raise UsmError("Missing @UTF table.")
+        raise UsmError(t("Missing @UTF table."))
     size = struct.unpack_from(">I", payload, 4)[0]
     table = payload[8 : 8 + size]
     flags, rows_offset, strings_offset, data_offset, name_offset, column_count, row_length, row_count = (
@@ -246,7 +248,7 @@ def parse_usm(data: bytes) -> list[UsmChunk]:
          frame_time, frame_rate, r18, r1c) = struct.unpack_from(">4sIBBHBBBBIIII", data, position)
         end = position + 8 + size
         if end > len(data) or payload_offset < CHUNK_HEADER_SIZE:
-            raise UsmError(f"Corrupt USM chunk at offset {position:#x}.")
+            raise UsmError(t("Corrupt USM chunk at offset {0:#x}.", position))
         payload = data[position + 8 + payload_offset : end - padding]
         chunks.append(
             UsmChunk(signature, payload_type, payload, frame_time, frame_rate, channel, padding,
@@ -254,7 +256,7 @@ def parse_usm(data: bytes) -> list[UsmChunk]:
         )
         position = end
     if position != len(data):
-        raise UsmError("Trailing data after the last USM chunk.")
+        raise UsmError(t("Trailing data after the last USM chunk."))
     return chunks
 
 
@@ -283,7 +285,7 @@ def split_mpeg1_frames(stream: bytes) -> list[bytes]:
             pending = None
         position += 3
     if not starts:
-        raise UsmError("No MPEG-1 pictures were found in the video stream.")
+        raise UsmError(t("No MPEG-1 pictures were found in the video stream."))
     if starts[0] != 0:
         starts[0] = 0
     return [stream[start:end] for start, end in zip(starts, starts[1:] + [len(stream)])]
@@ -365,7 +367,7 @@ _ZIGZAG = [
 
 def adx_header_size(adx: bytes) -> int:
     if len(adx) < 4 or adx[0:2] != b"\x80\x00":
-        raise UsmError("Not an ADX stream.")
+        raise UsmError(t("Not an ADX stream."))
     return struct.unpack_from(">H", adx, 2)[0] + 4
 
 
@@ -440,13 +442,13 @@ def load_template(data: bytes) -> UsmTemplate:
         elif chunk.signature == AUDIO and chunk.payload_type == PAYLOAD_STREAM:
             audio_payloads.append(chunk.payload)
     if crid is None or video_header is None:
-        raise UsmError("The USM has no CRID or VIDEO_HDRINFO table.")
+        raise UsmError(t("The USM has no CRID or VIDEO_HDRINFO table."))
     if video_header.rows[0].get("mpeg_codec") != 1:
         raise UsmError(
-            f"Only MPEG-1 USM video is supported (mpeg_codec={video_header.rows[0].get('mpeg_codec')})."
+            t("Only MPEG-1 USM video is supported (mpeg_codec={0}).", video_header.rows[0].get('mpeg_codec'))
         )
     if len({c.channel for c in chunks if c.payload_type == PAYLOAD_STREAM}) > 1:
-        raise UsmError("USM files with several audio/video channels are not supported.")
+        raise UsmError(t("USM files with several audio/video channels are not supported."))
     return UsmTemplate(chunks, crid, video_header, audio_header, seek, video_frames, audio_payloads)
 
 
@@ -462,7 +464,7 @@ def build_usm(template: UsmTemplate, video_frames: list[bytes], audio_payloads: 
     """
 
     if not video_frames:
-        raise UsmError("The new video has no frames.")
+        raise UsmError(t("The new video has no frames."))
     audio = list(template.audio_payloads if audio_payloads is None else audio_payloads)
 
     stream_template = {
@@ -597,7 +599,7 @@ def build_usm(template: UsmTemplate, video_frames: list[bytes], audio_payloads: 
         new_head = render_head()
         if new_head == head_bytes:
             return b"".join(head_bytes) + b"".join(stream_bytes)
-    raise UsmError("USM header layout did not converge.")
+    raise UsmError(t("USM header layout did not converge."))
 
 
 def _render_table_chunk(chunk: UsmChunk, payload: bytes) -> bytes:

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..i18n import t
+
 from dataclasses import dataclass, field
 from pathlib import Path
 import hashlib
@@ -57,7 +59,7 @@ def _merge_user_edits(
         original_arc = DarcArchive(original)
         patched_arc = DarcArchive(patched)
     except DarcError as exc:
-        raise PatchError(f"Could not parse common.arc while merging edits: {exc}") from exc
+        raise PatchError(t("Could not parse common.arc while merging edits: {0}", exc)) from exc
 
     def read_or_none(archive: DarcArchive, path: str) -> bytes | None:
         try:
@@ -85,19 +87,18 @@ def _merge_user_edits(
 def apply_common_patch(romfs_root: Path, mod_romfs_root: Path, force: bool = False) -> CommonPatchResult:
     source = romfs_root / "Layout" / "common.arc"
     if not source.exists():
-        raise PatchError("RomFS/Layout/common.arc was not found.")
+        raise PatchError(t("RomFS/Layout/common.arc was not found."))
     source_hash = sha256(source)
     if source_hash != ORIGINAL_COMMON_SHA256 and not force:
         raise PatchError(
-            "common.arc does not match the tested Island Days build. "
-            f"Expected {ORIGINAL_COMMON_SHA256}, found {source_hash}."
+            t("common.arc does not match the tested Island Days build. Expected {0}, found {1}.", ORIGINAL_COMMON_SHA256, source_hash)
         )
 
     patched = resource_path("resources/common_patched.arc")
     if not patched.exists():
-        raise PatchError("The bundled common.arc patch is missing.")
+        raise PatchError(t("The bundled common.arc patch is missing."))
     if sha256(patched) != PATCHED_COMMON_SHA256:
-        raise PatchError("The bundled common.arc patch failed its integrity check.")
+        raise PatchError(t("The bundled common.arc patch failed its integrity check."))
 
     destination = mod_romfs_root / "Layout" / "common.arc"
     result = CommonPatchResult(destination)

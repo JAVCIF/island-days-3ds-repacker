@@ -3,7 +3,7 @@
 [English](README.md) · [Español](README.es.md)
 
 **Herramienta de escritorio para Windows para traducir el juego de Nintendo 3DS *Island Days* (アイランドデイズ).**
-Hecha en Python y PySide6. Versión actual: **1.10**.
+Hecha en Python y PySide6. Versión actual: **1.2**.
 
 Parte de tu propio volcado desencriptado del juego, te deja traducir los scripts, los menús, el texto
 del ejecutable, las imágenes y el opening mediante archivos Excel y PNG, y lo escribe todo como un mod
@@ -19,6 +19,10 @@ real). El volcado original nunca se modifica.
 ---
 
 ## Funciones
+
+### Interfaz
+- En inglés y en español. El idioma sigue al del sistema automáticamente y se puede cambiar en el menú
+  **Idioma** (el programa se reinicia y vuelve a abrir el proyecto actual).
 
 ### Proyecto
 - Eliges el volcado `.3ds`, una carpeta de trabajo (`3DS_WORK`) y la carpeta de mods del juego
@@ -87,10 +91,15 @@ real). El volcado original nunca se modifica.
 - Escuchar, exportar en el formato original o convertir a WAV (uno, una selección o todo), incluido el
   audio del opening. Es de solo lectura a propósito.
 
-### Parche de fuente
+### Parche de fuente y arreglos del motor
 - Aplica a `common.arc` la fuente en español (glifos proporcionales y letras con tilde) y el campo de
   nombre más largo. Conserva las ediciones de imagen que ya tuviera `common.arc` en el mod.
-- Solo se aplica sobre la versión del juego probada (se comprueba por SHA-256).
+- Arregla el historial del juego con nombres largos: el historial copia cada nombre en un hueco de 12
+  bytes de la pila, así que un nombre como `Ｍａｋｏｔｏ` pisaba registros guardados. Se agranda el
+  marco de pila de esa función en `code.bin` (tres instrucciones, que se comprueban antes de
+  parchear). Se aplica junto con el parche de fuente y en cada importación del texto del ejecutable.
+- Los parches solo se aplican sobre la versión del juego probada (se comprueba por SHA-256 o por las
+  instrucciones originales).
 
 ---
 

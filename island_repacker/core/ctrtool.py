@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..i18n import t
+
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -44,7 +46,7 @@ def find_ctrtool(explicit_path: str | Path | None = None) -> Path:
         if candidate.is_file():
             return candidate.resolve()
     raise CtrToolError(
-        "ctrtool.exe was not found. Put it in the program resources folder or select it in Settings."
+        t("ctrtool.exe was not found. Put it in the program resources folder or select it in Settings.")
     )
 
 
@@ -66,7 +68,7 @@ def _run(command: list[str], callback: LogCallback | None = None) -> None:
             callback(line.rstrip())
     return_code = process.wait()
     if return_code != 0:
-        raise CtrToolError(f"ctrtool exited with code {return_code}.")
+        raise CtrToolError(t("ctrtool exited with code {0}.", return_code))
 
 
 def _extract_title_id(app_path: Path) -> str:
@@ -81,9 +83,9 @@ def extract_game(
 ) -> ExtractionResult:
     game_path = Path(config.game_3ds)
     if not game_path.is_file():
-        raise CtrToolError("Select a valid .3ds file.")
+        raise CtrToolError(t("Select a valid .3ds file."))
     if game_path.suffix.lower() not in {".3ds", ".cci", ".3dz"}:
-        raise CtrToolError("The selected game must be a .3ds/.cci/.3dz image.")
+        raise CtrToolError(t("The selected game must be a .3ds/.cci/.3dz image."))
 
     ctrtool = find_ctrtool(ctrtool_path)
     work_dir = config.work_dir
@@ -106,11 +108,11 @@ def extract_game(
     )
     app_files = sorted(contents_dir.glob("*.app"), key=lambda path: path.stat().st_size, reverse=True)
     if not app_files:
-        raise CtrToolError("No NCCH .app partitions were extracted from the game image.")
+        raise CtrToolError(t("No NCCH .app partitions were extracted from the game image."))
     main_app = app_files[0]
     title_id = _extract_title_id(main_app)
     if callback:
-        callback(f"Main partition: {main_app.name} ({main_app.stat().st_size:,} bytes)")
+        callback(t("Main partition: {0} ({1:,} bytes)", main_app.name, main_app.stat().st_size))
 
     exheader_bin = main_dir / "exheader.bin"
     exefs_bin = main_dir / "exefs.bin"
